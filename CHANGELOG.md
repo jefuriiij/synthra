@@ -7,6 +7,18 @@ For older versions, see [GitHub Releases](https://github.com/jefuriiij/synthra/r
 
 ---
 
+## [0.52.1] (2026-12-05)
+
+### Fixed
+
+- **The check for skills that run shell commands looks wider.** 0.52.0
+  looked for a ```! block only at the start of a line, after spaces or
+  tabs. A block after another blank character, such as a no-break space,
+  slipped past. Now any line where three or more backticks or tildes come
+  before a `!` counts.
+
+---
+
 ## [0.52.0] (2026-12-05)
 
 ### Fixed
