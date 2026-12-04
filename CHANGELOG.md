@@ -7,6 +7,24 @@ For older versions, see [GitHub Releases](https://github.com/jefuriiij/synthra/r
 
 ---
 
+## [0.52.0] (2026-12-05)
+
+### Fixed
+
+- **The Windows Stop hook no longer reads the whole transcript after every
+  reply.** It read the full file just to skip to the new lines. On a 674 MB
+  transcript (a long session) that took 2.8 seconds and 1.6 GB of memory
+  after each reply. It now remembers where it stopped and reads only what
+  is new: 0.6 seconds, with almost no memory. Each project gets the new
+  hook the next time Synthra starts there.
+- **A skill that runs shell commands as it loads waits for your OK.** A
+  SKILL.md can hold `!`command`` lines or a ```! block that Claude Code
+  runs when the skill loads, before Claude reads it. A new skill from a
+  backup with such a command now waits in Learning, and so does any change
+  Claude makes to those commands, even with approval off, as for scripts.
+
+---
+
 ## [0.51.0] (2026-11-25)
 
 ### Fixed
