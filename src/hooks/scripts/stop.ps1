@@ -40,6 +40,12 @@ if ($port -lt 1 -or $port -gt 65535) { exit 0 }
 if (([Uri]"http://127.0.0.1:$port/").Host -ne '127.0.0.1') { exit 0 }
 
 $offsetFile = "$transcript.stopoffset"
+# Where line $startOffset ends in the file, and the last reply counted before
+# it: "<lines> <bytes> <reply id>" (v0.52). Reading the whole transcript to
+# skip to the new lines took 3.1 s and 1.6 GB on a 674 MB transcript, after
+# every reply. .stopoffset keeps its plain line count, which `syn recount`
+# writes and older Synthra reads.
+$markFile = "$transcript.stopbyte"
 $startOffset = 0
 if (Test-Path -LiteralPath $offsetFile) {
     $val = (Get-Content -LiteralPath $offsetFile -Raw).Trim()
@@ -48,30 +54,118 @@ if (Test-Path -LiteralPath $offsetFile) {
 
 $sessionId = [IO.Path]::GetFileNameWithoutExtension($transcript)
 
-$lines = Get-Content -LiteralPath $transcript -Encoding UTF8
+try {
+    # ReadWrite + Delete share: Claude Code keeps writing the file meanwhile.
+    $fs = New-Object IO.FileStream($transcript, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+} catch { exit 0 }
+$size = $fs.Length
+$NL = [byte]10
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+
+# Where to start: the mark, when it is for this line count and still sits at
+# the end of a line (Claude Code can trim a transcript, which moves lines).
+$start = -1L
+$prevId = ""
+if (Test-Path -LiteralPath $markFile) {
+    $mark = ([string](Get-Content -LiteralPath $markFile -Raw)).Trim() -split ' '
+    if ($mark.Count -ge 2 -and $mark[0] -match '^\d+$' -and $mark[1] -match '^\d+$' -and [long]$mark[0] -eq $startOffset) {
+        $b = [long]$mark[1]
+        $fits = $b -le $size
+        if ($fits -and $b -gt 0) {
+            [void]$fs.Seek($b - 1, [IO.SeekOrigin]::Begin)
+            $fits = ($fs.ReadByte() -eq 10)
+        }
+        if ($fits) {
+            $start = $b
+            if ($mark.Count -ge 3) { $prevId = $mark[2] }
+        }
+    }
+}
+$lineNum = $startOffset
+if ($start -lt 0) {
+    # No mark that fits (an older Synthra, `syn recount`, a trimmed file):
+    # find where line $startOffset ends by counting newlines a chunk at a
+    # time, with a native search, never the whole file in memory.
+    $start = 0L; $prevLine = 0L; $count = 0; $pos = 0L
+    $buf = New-Object byte[] (4MB)
+    [void]$fs.Seek(0, [IO.SeekOrigin]::Begin)
+    while ($count -lt $startOffset) {
+        $n = $fs.Read($buf, 0, $buf.Length)
+        if ($n -le 0) { break }
+        $i = 0
+        while ($count -lt $startOffset -and $i -lt $n) {
+            $j = [Array]::IndexOf($buf, $NL, $i, $n - $i)
+            if ($j -lt 0) { break }
+            $count++
+            $prevLine = $start
+            $start = $pos + $j + 1
+            $i = $j + 1
+        }
+        $pos += $n
+    }
+    $lineNum = $count
+    # The reply the last Stop ended on may go on in this window.
+    $len = $start - $prevLine
+    if ($count -gt 0 -and $len -gt 0 -and $len -le 16MB) {
+        $one = New-Object byte[] $len
+        [void]$fs.Seek($prevLine, [IO.SeekOrigin]::Begin)
+        $got = $fs.Read($one, 0, $len)
+        try { $prevId = [string]($utf8.GetString($one, 0, $got) | ConvertFrom-Json -ErrorAction Stop).message.id } catch {}
+    }
+}
+
+# The new lines: from $start to the last full line. A last line with no
+# newline yet is one Claude Code is still writing; it waits for the next Stop.
+$newLines = New-Object System.Collections.Generic.List[string]
+$cursor = $start
+$chunk = 8MB
+while ($cursor -lt $size) {
+    $want = [int][Math]::Min([long]$chunk, $size - $cursor)
+    $buf = New-Object byte[] $want
+    [void]$fs.Seek($cursor, [IO.SeekOrigin]::Begin)
+    $n = 0
+    while ($n -lt $want) {
+        $r = $fs.Read($buf, $n, $want - $n)
+        if ($r -le 0) { break }
+        $n += $r
+    }
+    if ($n -le 0) { break }
+    $last = [Array]::LastIndexOf($buf, $NL, $n - 1, $n)
+    if ($last -lt 0) {
+        # One line longer than the chunk: read it in a bigger one.
+        if ($cursor + $n -ge $size -or $chunk -ge 1GB) { break }
+        $chunk = $chunk * 4
+        continue
+    }
+    foreach ($l in $utf8.GetString($buf, 0, $last + 1).Split([char]10)) { $newLines.Add($l.TrimEnd([char]13)) }
+    # Split leaves one empty string after the last newline.
+    $newLines.RemoveAt($newLines.Count - 1)
+    $cursor += $last + 1
+}
+$fs.Dispose()
+$doneBytes = $cursor
+
+function Save-Mark($lines, $bytes, $id) {
+    Set-Content -LiteralPath $offsetFile -Value $lines -Encoding ASCII
+    $tail = if ($id -match '^[A-Za-z0-9_-]{1,200}$') { " $id" } else { "" }
+    Set-Content -LiteralPath $markFile -Value "$lines $bytes$tail" -Encoding ASCII
+}
+
 $inT = 0; $outT = 0; $cc = 0; $cr = 0; $c1h = 0; $model = ""
 $delegations = New-Object System.Collections.ArrayList
 $toolCalls = 0
 $readCalls = 0
-$lineNum = 0
-$badLine = 0
 # Claude Code writes one reply on several lines, one per thinking, text or
 # tool block, and every line repeats the reply's whole usage. Adding up every
 # line counted a reply two to three times (measured: 2.46x); count each
 # message id once (v0.50).
 $seenReplies = @{}
-foreach ($line in $lines) {
+if ($prevId) { $seenReplies["$prevId"] = $true }
+$lastReplyId = $prevId
+foreach ($line in $newLines) {
     $lineNum++
-    if ($lineNum -eq $startOffset -and $line) {
-        # The reply the last Stop ended on may go on in this window.
-        try {
-            $prevId = ($line | ConvertFrom-Json -ErrorAction Stop).message.id
-            if ($prevId) { $seenReplies["$prevId"] = $true }
-        } catch {}
-    }
-    if ($lineNum -le $startOffset) { continue }
     if (-not $line) { continue }
-    try { $e = $line | ConvertFrom-Json -ErrorAction Stop } catch { $badLine = $lineNum; continue }
+    try { $e = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
 
     # Subagent delegations: assistant content blocks calling Task/Agent.
     foreach ($blk in @($e.message.content)) {
@@ -95,6 +189,7 @@ foreach ($line in $lines) {
     if (-not $usage) { continue }
     $replyId = $e.message.id
     if ($replyId) {
+        $lastReplyId = "$replyId"
         if ($seenReplies.ContainsKey("$replyId")) { continue }
         $seenReplies["$replyId"] = $true
     }
@@ -107,13 +202,12 @@ foreach ($line in $lines) {
     if ($e.message.model) { $model = $e.message.model }
 }
 
-# A last line that won't parse is usually one Claude Code is still writing:
-# leave it for the next Stop instead of skipping it for good (v0.49).
+# Only full lines were read (a line still being written waits), so every line
+# read is done with.
 $done = $lineNum
-if ($badLine -eq $lineNum -and $lineNum -gt $startOffset) { $done = $lineNum - 1 }
 
 if ($inT -eq 0 -and $outT -eq 0 -and $delegations.Count -eq 0) {
-    Set-Content -LiteralPath $offsetFile -Value $done -Encoding ASCII
+    Save-Mark $done $doneBytes $lastReplyId
     exit 0
 }
 
@@ -138,7 +232,7 @@ $payload = $payloadMap | ConvertTo-Json -Compress -Depth 5
 try {
     Invoke-RestMethod -Uri "http://127.0.0.1:$port/log" -Method POST `
         -Body $payload -ContentType "application/json; charset=utf-8" -TimeoutSec 3 | Out-Null
-    Set-Content -LiteralPath $offsetFile -Value $done -Encoding ASCII
+    Save-Mark $done $doneBytes $lastReplyId
 } catch {
     # silent
 }

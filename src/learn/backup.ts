@@ -37,6 +37,7 @@ import {
   type Proposal,
   type SkillEvent,
   findSkill,
+  inlineShellCommands,
   listSkills,
   newId,
   ownership,
@@ -278,9 +279,13 @@ export function duplicateFile(files: BackupFile[]): string | null {
  * under references/ or templates/ (exact case: on Windows "Scripts/" is the
  * scripts folder), and every top-level frontmatter line is one that only
  * describes the skill. Checked line by line, not through a parser, so a key
- * a parser skips (quoted, past its line cap) still counts (v0.49.1).
+ * a parser skips (quoted, past its line cap) still counts (v0.49.1). And its
+ * SKILL.md runs no shell command as it loads (`!`command`` or a ```! block):
+ * Claude Code runs those before Claude reads the skill (v0.52).
  */
 export function newSkillMustWait(files: BackupFile[]): boolean {
+  const skillMd = files.find((f) => safeRel(f.path) === "SKILL.md")?.text ?? "";
+  if (inlineShellCommands(skillMd).length > 0) return true;
   for (const f of files) {
     const rel = safeRel(f.path);
     if (rel === null) continue; // never written: writeInto refuses it

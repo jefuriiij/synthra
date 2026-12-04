@@ -642,12 +642,52 @@ export interface SubmitOptions {
   replaces?: Proposal;
 }
 
+/**
+ * The shell commands a SKILL.md runs as it loads: a `!`command`` where the
+ * `!` starts a line or follows whitespace, and a ```! fenced block. Claude
+ * Code runs them before Claude reads the skill; a Bash allow rule lets them
+ * run with no prompt. Code, like scripts/ (v0.52, Radar R-063).
+ */
+export function inlineShellCommands(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/(?:^|\s)!`([^`\r\n]+)`/g)) out.push((m[1] ?? "").trim());
+  // A ```! block: the whole block, so a change to the commands inside it
+  // counts, not only its first line. An unclosed one runs to the end.
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^[ \t]*```!/.test(lines[i] ?? "")) continue;
+    let end = i + 1;
+    while (end < lines.length && !/^[ \t]*```/.test(lines[end] ?? "")) end++;
+    out.push(
+      lines
+        .slice(i, end + 1)
+        .join("\n")
+        .trim(),
+    );
+    i = end;
+  }
+  return out;
+}
+
+/** Whether a change to SKILL.md changes what it runs as it loads: any
+ *  difference in those commands, new, edited or reordered, waits. */
+function addsInlineShell(p: Proposal): boolean {
+  if (p.file !== undefined || p.action === "remove") return false;
+  const after = inlineShellCommands(p.after);
+  if (after.length === 0) return false;
+  return JSON.stringify(after) !== JSON.stringify(inlineShellCommands(p.before ?? ""));
+}
+
 /** Apply now, or park as a proposal, per the "New skills wait for my OK" setting. */
 export async function submit(
   paths: SynthraPaths,
   p: Proposal,
-  { mustWait = false, replaces }: SubmitOptions = {},
+  { mustWait: asked = false, replaces }: SubmitOptions = {},
 ): Promise<Outcome> {
+  // A SKILL.md that gains a command it runs on load always waits, as a
+  // change to scripts/ does: with approval off it would run in every later
+  // session that loads the skill, unseen (v0.52).
+  const mustWait = asked || addsInlineShell(p);
   const state = paths.skillState;
   const dropOld = async () => {
     if (replaces) await rm(join(pendingDir(state), `${replaces.id}.json`), { force: true });
