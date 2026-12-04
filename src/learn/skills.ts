@@ -643,41 +643,27 @@ export interface SubmitOptions {
 }
 
 /**
- * The shell commands a SKILL.md runs as it loads: a `!`command`` where the
- * `!` starts a line or follows whitespace, and a ```! fenced block. Claude
- * Code runs them before Claude reads the skill; a Bash allow rule lets them
- * run with no prompt. Code, like scripts/ (v0.52, Radar R-063).
+ * Whether a SKILL.md may run a shell command as it loads: `!`command`` or a
+ * ```! fenced block. Claude Code runs them before Claude reads the skill, and
+ * a Bash allow rule lets them run with no prompt: code, like scripts/ (v0.52,
+ * Radar R-063).
+ *
+ * Fails closed, on purpose without parsing. Every way to pick out "the
+ * commands" and compare them guessed at Claude Code's own parser and missed a
+ * form (a fence of four backticks, a "!`" hidden inside another one). So any
+ * "!`" anywhere, and any fence line (``` or ~~~, any length) that holds a
+ * "!", counts.
  */
-export function inlineShellCommands(text: string): string[] {
-  // Fails closed: this guesses at Claude Code's own parser, so it takes more
-  // than that parser may run. Every "!`" up to the next backtick, across
-  // lines and whatever comes before the "!", and to the end when nothing
-  // closes it.
-  const out: string[] = [];
-  for (const m of text.matchAll(/!`[^`]*(?:`|$)/g)) out.push(m[0]);
-  // A fenced block whose opening line holds a "!" (``` or ~~~, any length):
-  // the whole block, so a change to the commands inside it counts. An
-  // unclosed one runs to the end.
-  const lines = text.split(/\r\n|\r|\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const open = /^\s*(`{3,}|~{3,}).*!/.exec(lines[i] ?? "");
-    if (!open?.[1]) continue;
-    const close = new RegExp(`^\\s*\\${open[1][0]}{${open[1].length},}\\s*$`);
-    let end = i + 1;
-    while (end < lines.length && !close.test(lines[end] ?? "")) end++;
-    out.push(lines.slice(i, end + 1).join("\n"));
-    i = end;
-  }
-  return out;
+export function runsShellOnLoad(text: string): boolean {
+  return text.includes("!`") || /^[ \t]*(?:`{3,}|~{3,})[^\r\n]*!/m.test(text);
 }
 
-/** Whether a change to SKILL.md changes what it runs as it loads: any
- *  difference in those commands, new, edited or reordered, waits. */
-function addsInlineShell(p: Proposal): boolean {
+/** Whether a change to SKILL.md must wait: it leaves the skill able to run a
+ *  shell command as it loads. Any such change, new command or not, since
+ *  telling an old command from a changed one means parsing them. */
+function touchesLoadShell(p: Proposal): boolean {
   if (p.file !== undefined || p.action === "remove") return false;
-  const after = inlineShellCommands(p.after);
-  if (after.length === 0) return false;
-  return JSON.stringify(after) !== JSON.stringify(inlineShellCommands(p.before ?? ""));
+  return runsShellOnLoad(p.after);
 }
 
 /** Apply now, or park as a proposal, per the "New skills wait for my OK" setting. */
@@ -686,10 +672,10 @@ export async function submit(
   p: Proposal,
   { mustWait: asked = false, replaces }: SubmitOptions = {},
 ): Promise<Outcome> {
-  // A SKILL.md that gains a command it runs on load always waits, as a
+  // A change to a SKILL.md that runs commands on load always waits, as a
   // change to scripts/ does: with approval off it would run in every later
   // session that loads the skill, unseen (v0.52).
-  const mustWait = asked || addsInlineShell(p);
+  const mustWait = asked || touchesLoadShell(p);
   const state = paths.skillState;
   const dropOld = async () => {
     if (replaces) await rm(join(pendingDir(state), `${replaces.id}.json`), { force: true });

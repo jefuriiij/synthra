@@ -343,7 +343,7 @@ const TOOLS = [
         body: {
           type: "string",
           description:
-            "create/edit: the Markdown steps (no frontmatter: Synthra writes it). Always-on rules here; detail in support files. A shell command the skill runs as it loads (`!`command`` or a ```! block) always waits for the user's OK, like a script.",
+            "create/edit: the Markdown steps (no frontmatter: Synthra writes it). Always-on rules here; detail in support files. A SKILL.md that runs a shell command as it loads (`!`command`` or a ```! block) makes every change to it wait for the user's OK, like a script.",
         },
         old_string: {
           type: "string",

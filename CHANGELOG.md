@@ -21,7 +21,8 @@ For older versions, see [GitHub Releases](https://github.com/jefuriiij/synthra/r
   SKILL.md can hold `!`command`` lines or a ```! block that Claude Code
   runs when the skill loads, before Claude reads it. A new skill from a
   backup with such a command now waits in Learning, and so does any change
-  Claude makes to those commands, even with approval off, as for scripts.
+  Claude makes to a skill that has one, even with approval off, as for
+  scripts.
 
 ---
 

@@ -37,9 +37,9 @@ import {
   type Proposal,
   type SkillEvent,
   findSkill,
-  inlineShellCommands,
   listSkills,
   newId,
+  runsShellOnLoad,
   ownership,
   readLedger,
   skillLockPath,
@@ -285,7 +285,7 @@ export function duplicateFile(files: BackupFile[]): string | null {
  */
 export function newSkillMustWait(files: BackupFile[]): boolean {
   const skillMd = files.find((f) => safeRel(f.path) === "SKILL.md")?.text ?? "";
-  if (inlineShellCommands(skillMd).length > 0) return true;
+  if (runsShellOnLoad(skillMd)) return true;
   for (const f of files) {
     const rel = safeRel(f.path);
     if (rel === null) continue; // never written: writeInto refuses it
