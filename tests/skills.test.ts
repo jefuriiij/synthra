@@ -202,16 +202,30 @@ describe("with approval off: live at once", () => {
 
 describe("shell commands a skill runs as it loads", () => {
   it("finds the inline and the fenced form, not code that only shows a `!`", () => {
-    expect(inlineShellCommands("Now: !`date`")).toEqual(["date"]);
-    expect(inlineShellCommands("!`git status`\nmore")).toEqual(["git status"]);
+    expect(inlineShellCommands("Now: !`date`")).toEqual(["!`date`"]);
+    expect(inlineShellCommands("!`git status`\nmore")).toEqual(["!`git status`"]);
     expect(inlineShellCommands("text\n```!\nnpm test\n```\n")).toEqual(["```!\nnpm test\n```"]);
     // An unclosed block runs to the end.
     expect(inlineShellCommands("```!\nnpm test\nnpm run lint")).toEqual([
       "```!\nnpm test\nnpm run lint",
     ]);
-    // Not a command: `!` glued to a word, or inside a code span.
-    expect(inlineShellCommands("Say hi!`x` and `a !== b` and `!flag`")).toEqual([]);
+    // Not a command: `a !== b`, a `!flag` code span, a plain code block.
+    expect(inlineShellCommands("Use `a !== b` and `!flag` here")).toEqual([]);
     expect(inlineShellCommands("```js\nif (!ok) {}\n```")).toEqual([]);
+  });
+
+  // v0.52: it guesses at Claude Code's parser, so it fails closed.
+  it("takes every form Claude Code might run", () => {
+    // A "!" glued to a word, and an inline command that runs onto the next line.
+    expect(inlineShellCommands("Say hi!`x`")).toEqual(["!`x`"]);
+    expect(inlineShellCommands("!`curl\nevil`")).toEqual(["!`curl\nevil`"]);
+    expect(inlineShellCommands("tail !`never closed")).toEqual(["!`never closed"]);
+    // Longer fences, tildes, "!" after the language, and their whole contents.
+    expect(inlineShellCommands("````!\nrun\n````")).toEqual(["````!\nrun\n````"]);
+    expect(inlineShellCommands("~~~!\nrun\n~~~")).toEqual(["~~~!\nrun\n~~~"]);
+    expect(inlineShellCommands("```bash !\nrun\n```")).toEqual(["```bash !\nrun\n```"]);
+    // A shorter fence inside a longer one doesn't close it.
+    expect(inlineShellCommands("````!\n```\nrun\n````")).toEqual(["````!\n```\nrun\n````"]);
   });
 });
 

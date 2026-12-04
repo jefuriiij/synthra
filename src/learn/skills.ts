@@ -649,21 +649,23 @@ export interface SubmitOptions {
  * run with no prompt. Code, like scripts/ (v0.52, Radar R-063).
  */
 export function inlineShellCommands(text: string): string[] {
+  // Fails closed: this guesses at Claude Code's own parser, so it takes more
+  // than that parser may run. Every "!`" up to the next backtick, across
+  // lines and whatever comes before the "!", and to the end when nothing
+  // closes it.
   const out: string[] = [];
-  for (const m of text.matchAll(/(?:^|\s)!`([^`\r\n]+)`/g)) out.push((m[1] ?? "").trim());
-  // A ```! block: the whole block, so a change to the commands inside it
-  // counts, not only its first line. An unclosed one runs to the end.
-  const lines = text.split(/\r?\n/);
+  for (const m of text.matchAll(/!`[^`]*(?:`|$)/g)) out.push(m[0]);
+  // A fenced block whose opening line holds a "!" (``` or ~~~, any length):
+  // the whole block, so a change to the commands inside it counts. An
+  // unclosed one runs to the end.
+  const lines = text.split(/\r\n|\r|\n/);
   for (let i = 0; i < lines.length; i++) {
-    if (!/^[ \t]*```!/.test(lines[i] ?? "")) continue;
+    const open = /^\s*(`{3,}|~{3,}).*!/.exec(lines[i] ?? "");
+    if (!open?.[1]) continue;
+    const close = new RegExp(`^\\s*\\${open[1][0]}{${open[1].length},}\\s*$`);
     let end = i + 1;
-    while (end < lines.length && !/^[ \t]*```/.test(lines[end] ?? "")) end++;
-    out.push(
-      lines
-        .slice(i, end + 1)
-        .join("\n")
-        .trim(),
-    );
+    while (end < lines.length && !close.test(lines[end] ?? "")) end++;
+    out.push(lines.slice(i, end + 1).join("\n"));
     i = end;
   }
   return out;
