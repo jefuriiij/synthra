@@ -651,12 +651,16 @@ export interface SubmitOptions {
  * Fails closed, on purpose without parsing. Every way to pick out "the
  * commands" and compare them guessed at Claude Code's own parser and missed a
  * form (a fence of four backticks, a "!`" hidden inside another one). So any
- * "!`" anywhere, and any fence line (``` or ~~~, any length) that holds a
- * "!", counts.
+ * "!`" anywhere, and any line where three or more backticks or tildes come
+ * before a "!", counts: wherever on the line, after whatever blank characters
+ * (0.52.1: a fence after a no-break space slipped past "starts the line").
  */
 export function runsShellOnLoad(text: string): boolean {
-  return text.includes("!`") || /^[ \t]*(?:`{3,}|~{3,})[^\r\n]*!/m.test(text);
+  return text.includes("!`") || FENCE_WITH_BANG.test(text);
 }
+
+/** Three or more backticks or tildes, then a "!" later on the same line. */
+const FENCE_WITH_BANG = /(?:`{3,}|~{3,})[^\r\n]*!/;
 
 /** Whether a change to SKILL.md must wait: it leaves the skill able to run a
  *  shell command as it loads. Any such change, new command or not, since

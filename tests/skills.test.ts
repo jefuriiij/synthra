@@ -225,6 +225,11 @@ describe("shell commands a skill runs as it loads", () => {
       "```bash !\nrun\n```", // "!" after the language
       "  ```!\nrun", // indented, unclosed
       "line\r```!\rrun", // old Mac line breaks
+      // 0.52.1: blank characters that aren't spaces or tabs before a fence.
+      `${String.fromCharCode(0xa0)}\`\`\`!\nrun`, // a no-break space
+      `${String.fromCharCode(0xfeff)}\`\`\`!\nrun`, // a byte-order mark
+      `${String.fromCharCode(0x3000)}~~~!\nrun`, // an ideographic space
+      "> ```!\nrun", // inside a quote
     ]) {
       expect(runsShellOnLoad(text), JSON.stringify(text)).toBe(true);
     }
