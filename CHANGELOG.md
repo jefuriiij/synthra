@@ -7,6 +7,38 @@ For older versions, see [GitHub Releases](https://github.com/jefuriiij/synthra/r
 
 ---
 
+## [0.53.0] (2026-12-07)
+
+### Added
+
+- **Approve all.** After a restore, dozens of changes can wait in the
+  Learning tab: each file of a skill with scripts waits on its own.
+  Extension 0.42 adds **Approve all N** at the top. One dialog comes first
+  and says how many are more than plain notes (scripts, other files or
+  tool permissions). It approves only the changes you saw: one that comes
+  in later still waits. A merge goes whole, and a new skill's SKILL.md
+  goes in before its other files.
+- **Install what your backup lists, with Claude.** A backup now also lists
+  your Claude Code plugins and where each one comes from. Before, a new
+  machine got none of them back. After a restore, the installed skills
+  (`npx skills`) and plugins that are not on the new machine go on a list.
+  The Capabilities tab shows how many, with **Install with Claude**: it
+  starts Claude Code, which shows you one plan and waits for your OK, then
+  installs the newest version of each from its source. The count goes down
+  as they arrive; **Dismiss** forgets the list. `syn restore` prints the
+  commands, and the same request for Claude. Make a new backup to get the
+  plugin list: older backups don't have it.
+
+### Fixed
+
+- **Restoring the same backup twice no longer doubles what waits.** A new
+  skill with scripts waits for your OK; restoring again before you
+  approved it added each of its files a second time.
+- **A backup can't point an installer at a folder on your machine.** A
+  source must start with a letter or digit, so `../x` is refused.
+
+---
+
 ## [0.52.1] (2026-12-05)
 
 ### Fixed

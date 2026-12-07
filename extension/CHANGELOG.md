@@ -3,6 +3,23 @@
 What changed in the Synthra extension, newest first. For the full technical
 list, see the [Synthra changelog](https://github.com/jefuriiij/synthra/blob/main/CHANGELOG.md).
 
+## 0.42.0 (2026-12-07)
+
+These come with Synthra 0.53.0. The extension offers the update, or run
+`npm install -g @jefuriiij/synthra`.
+
+- **Approve all.** When two or more changes wait in Learning, a bar at the
+  top shows **Approve all N**. One dialog comes first and says how many
+  are scripts, other files or tool permissions. Only the changes you saw
+  are approved.
+- **Install with Claude.** After you restore a backup on a new machine,
+  Capabilities shows the installed skills and plugins from the backup
+  that are not there yet. **Install with Claude** opens a terminal named
+  "Synthra: install from backup" and starts Claude Code, which shows you
+  one plan and waits for your OK. **Copy request** puts the same request
+  on the clipboard; **Dismiss** hides the list. The Settings tab offers
+  the same button right after a restore, in place of Reinstall.
+
 ## 0.41.0 (2026-11-19)
 
 These come with Synthra 0.50.0. The extension offers the update, or run
