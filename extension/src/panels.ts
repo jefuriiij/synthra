@@ -40,6 +40,8 @@ const TOO_OLD_FOR_UPDATES =
   "This version of Synthra can't check skills for updates. Update Synthra to 0.38 or later.";
 const TOO_OLD_FOR_FIX =
   "This version of Synthra can't hand stuck updates to Claude. Update Synthra to 0.50 or later.";
+const TOO_OLD_FOR_053 = (what: string) =>
+  `This version of Synthra can't ${what}. Update Synthra to 0.53 or later.`;
 
 /** What updating one installed skill changes (GET /skills/update-diff). */
 export interface UpdateDiff {
@@ -404,6 +406,64 @@ export class SynthraPanels implements vscode.Disposable {
   }
 
   /**
+   * "Approve all": approve these waiting changes, and no other. The caller has
+   * asked the user first. Resolves to "" when every one went, or what didn't.
+   */
+  async answerAll(ids: string[]): Promise<string> {
+    const port = this.deps.port();
+    if (port === null) return "Synthra is not running.";
+    const r = await this.deps.postJson<{
+      ok?: boolean;
+      error?: string;
+      applied?: number;
+      failed?: { name?: unknown; error?: unknown }[];
+    }>(`http://127.0.0.1:${port}/skills/answer-all`, { ids }, 120_000);
+    this.refresh({ fresh: true });
+    if (r.status === 404) return TOO_OLD_FOR_053("approve all at once");
+    if (r.status !== 200 || !r.body)
+      return "Synthra did not answer. See the log (Synthra: Show log).";
+    if (!r.body.ok) return r.body.error ?? "Nothing was approved.";
+    const failed = (r.body.failed ?? []).filter(
+      (x) => typeof x?.name === "string" && typeof x.error === "string",
+    );
+    if (failed.length === 0) return "";
+    const n = r.body.applied ?? 0;
+    return [
+      `Approved ${n}. ${failed.length} could not be approved:`,
+      ...failed.slice(0, 5).map((x) => `${x.name}: ${x.error}`),
+      failed.length > 5 ? `and ${failed.length - 5} more.` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  /** How to hand what a restored backup lists, and this machine lacks, to
+   *  Claude, from the engine: the terminal command and the request alone. */
+  async missingCommand(): Promise<{ command: string; request: string; error: string }> {
+    const none = { command: "", request: "" };
+    const port = this.deps.port();
+    if (port === null) return { ...none, error: "Synthra is not running." };
+    const r = await this.deps.postJson<{
+      ok?: boolean;
+      error?: string;
+      command?: string;
+      request?: string;
+    }>(`http://127.0.0.1:${port}/skills/missing/command`, {}, 10_000);
+    if (r.status === 404) return { ...none, error: TOO_OLD_FOR_053("install what a backup lists") };
+    if (r.status !== 200 || !r.body) {
+      return { ...none, error: "Synthra did not answer. See the log (Synthra: Show log)." };
+    }
+    return r.body.ok && r.body.command && r.body.request
+      ? { command: r.body.command, request: r.body.request, error: "" }
+      : { ...none, error: r.body.error ?? "Nothing to install." };
+  }
+
+  /** Forget what a restored backup lists. Resolves to "" or why not. */
+  async dismissMissing(): Promise<string> {
+    return this.skillPost("/skills/missing/dismiss", {}, "", TOO_OLD_FOR_053("forget that list"));
+  }
+
+  /**
    * Save a backup of what lives on this machine only (skills for every
    * project, USER.md, favorites, history) where the user picks. Resolves to
    * the line to show, or why not; both "" when the user cancelled.
@@ -441,11 +501,11 @@ export class SynthraPanels implements vscode.Disposable {
 
   /**
    * Merge a backup file into this machine: what is missing is added, what
-   * differs waits in the Learning tab. Resolves to the report's lines and the
-   * reinstall commands; all empty when the user cancelled.
+   * differs waits in the Learning tab. Resolves to the report's lines and how
+   * many installed skills and plugins are not here; empty when cancelled.
    */
-  async restore(): Promise<{ lines: string[]; reinstall: string[]; error: string }> {
-    const none = { lines: [], reinstall: [] };
+  async restore(): Promise<{ lines: string[]; missing: number; error: string }> {
+    const none = { lines: [], missing: 0 };
     const port = this.deps.port();
     if (port === null) return { ...none, error: "Synthra is not running." };
     const picked = await vscode.window.showOpenDialog({
@@ -466,7 +526,7 @@ export class SynthraPanels implements vscode.Disposable {
       ok?: boolean;
       error?: string;
       lines?: string[];
-      report?: { reinstall?: { command?: string }[] };
+      report?: { reinstall?: unknown[]; plugins?: unknown[] };
     }>(`http://127.0.0.1:${port}/restore`, { backup }, 120_000);
     this.refresh({ fresh: true });
     if (r.status === 404) {
@@ -481,9 +541,9 @@ export class SynthraPanels implements vscode.Disposable {
     if (!r.body.ok) return { ...none, error: r.body.error ?? "Nothing was restored." };
     return {
       lines: r.body.lines ?? [],
-      reinstall: (r.body.report?.reinstall ?? []).flatMap((x) =>
-        typeof x.command === "string" ? [x.command] : [],
-      ),
+      missing:
+        (Array.isArray(r.body.report?.reinstall) ? r.body.report.reinstall.length : 0) +
+        (Array.isArray(r.body.report?.plugins) ? r.body.report.plugins.length : 0),
       error: "",
     };
   }

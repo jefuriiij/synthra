@@ -42,6 +42,7 @@ import {
   handleAnswer,
   handleBlob,
   handleCuratorRun,
+  handleAnswerAll,
   handleAnswerGroup,
   handleDelete,
   handlePin,
@@ -58,6 +59,8 @@ import {
   handleCheckUpdates,
   handleFixCommand,
   handleHold,
+  handleMissingCommand,
+  handleMissingDismiss,
   handleUpdateCommand,
   handleUpdateDiff,
 } from "./routes/skill-updates.js";
@@ -316,6 +319,11 @@ function buildApp(ctx: ServerContext, port: number, version: string): Hono {
     const body = await c.req.json().catch(() => ({}));
     return c.json(await handleAnswerGroup(body, ctx));
   });
+  // "Approve all": the waiting changes the user saw, by id.
+  app.post("/skills/answer-all", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    return c.json(await handleAnswerAll(body, ctx));
+  });
   // The Capabilities tab: delete a skill (it moves to the archive).
   app.post("/skills/delete", async (c) => {
     const body = await c.req.json().catch(() => ({}));
@@ -339,6 +347,9 @@ function buildApp(ctx: ServerContext, port: number, version: string): Hono {
     const body = await c.req.json().catch(() => ({}));
     return c.json(await handleFixCommand(body, ctx));
   });
+  // What a restored backup lists and this machine lacks (the Capabilities tab).
+  app.post("/skills/missing/command", async (c) => c.json(await handleMissingCommand(ctx)));
+  app.post("/skills/missing/dismiss", async (c) => c.json(await handleMissingDismiss(ctx)));
 
   // The IDE's Settings tab: ~/.synthra/settings.json, with where each value
   // comes from. POST {key, value} sets one (value null = back to default).

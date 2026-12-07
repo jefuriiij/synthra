@@ -24,6 +24,7 @@ import {
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { STALE_DAYS, type SkillAge, readPins, readUsage, skillAges } from "../../learn/curator.js";
+import { missingNow } from "../../learn/restore-missing.js";
 import { listSkills, listSupportFiles, skillLockPath } from "../../learn/skills.js";
 import {
   type UpdateFacts,
@@ -148,6 +149,8 @@ export interface PanelsPayload {
     error?: string;
     /** The last update check (0.38+). */
     updates?: { checked_at: string; errors: string[] };
+    /** What a restored backup lists and this machine still lacks (0.53+). */
+    from_backup?: { from: string; skills: number; plugins: number };
   };
   agents: {
     since: string;
@@ -175,7 +178,7 @@ export async function handlePanels(
   // Once per refresh: skillAges writes firstSeen as it goes, and both the
   // Capabilities rows and the Curator card need it.
   const ages = skillAges(ctx.paths, now).catch((): SkillAge[] => []);
-  const [memory, files, capabilities, agents, learning] = await Promise.all([
+  const [memory, files, capabilities, agents, learning, missing] = await Promise.all([
     readMemory(ctx).catch((err): PanelsPayload["memory"] => ({
       branch: "",
       store_path: "",
@@ -187,12 +190,22 @@ export async function handlePanels(
     readCapabilities(ctx, opts, ages),
     readAgents(ctx, now),
     readLearning(ctx.paths, now, { ages }).catch(() => undefined),
+    missingNow(ctx.paths).catch(() => null),
   ]);
   return {
     version: PANELS_VERSION,
     project_root: ctx.paths.projectRoot,
     memory: { ...memory, files },
-    capabilities,
+    capabilities: missing
+      ? {
+          ...capabilities,
+          from_backup: {
+            from: missing.from,
+            skills: missing.skills.length,
+            plugins: missing.plugins.length,
+          },
+        }
+      : capabilities,
     agents,
     settings: settingsView(),
     ...(learning ? { learning } : {}),

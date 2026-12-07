@@ -89,6 +89,8 @@ export interface CapabilitiesTab {
   plugins: PluginRow[];
   /** The last check for updates of installed skills (Synthra 0.38+). */
   updates?: { checkedAt: number; errors: string[] };
+  /** What a restored backup lists and this machine still lacks (Synthra 0.53+). */
+  fromBackup?: { from: string; skills: number; plugins: number };
 }
 
 export interface CapabilityRow {
@@ -222,6 +224,9 @@ export interface ProposalRow {
   at: number;
   /** The file changed since: it can only be rejected. */
   stale: boolean;
+  /** More than plain notes: a script or other file, or a SKILL.md that asks
+   *  for tools or runs a command as it loads (Synthra 0.53+). */
+  power?: true;
   /** Opens the change as a diff. */
   diff: string;
 }
@@ -293,8 +298,9 @@ export type HostToWebview =
   | { type: "mergeResult"; error: string }
   /** A backup was saved (`text` says where), or why not. "" both: cancelled. */
   | { type: "backupResult"; text: string; error: string }
-  /** What a restore did, line by line, and how many skills to reinstall. */
-  | { type: "restoreResult"; lines: string[]; reinstall: number; error: string }
+  /** What a restore did, line by line, and how many installed skills and
+   *  plugins from the backup are not on this machine. */
+  | { type: "restoreResult"; lines: string[]; missing: number; error: string }
   /** The update check finished: `text` says what it found, or `error` why not. */
   | { type: "updatesResult"; text: string; error: string };
 
@@ -317,12 +323,19 @@ export type WebviewToHost =
   | { type: "mergeSkills"; paths: string[] }
   /** Learning: approve or reject every change of one merge. */
   | { type: "answerGroup"; group: string; verdict: "approve" | "reject" }
+  /** Learning: approve these waiting changes (the host asks first). Answered
+   *  with an answerResult for "all". */
+  | { type: "answerAll"; ids: string[] }
   /** Settings: save a backup file (the host asks where). */
   | { type: "backup" }
   /** Settings: restore from a backup file (the host asks which). */
   | { type: "restoreBackup" }
-  /** Settings: run the last restore's reinstall commands in a terminal. */
-  | { type: "reinstall" }
+  /** Capabilities or Settings: hand what the restored backup lists, and this
+   *  machine lacks, to Claude: a terminal with Claude Code, or with `copy`
+   *  the request on the clipboard. Answered with a skillResult for "missing". */
+  | { type: "installMissing"; copy?: boolean }
+  /** Capabilities: forget that list. Answered with a skillResult for "missing". */
+  | { type: "dismissMissing" }
   /** Capabilities: ask GitHub which installed skills have updates. */
   | { type: "checkUpdates" }
   /** Capabilities: update these installed skills (lock names; the host asks first). */
@@ -337,3 +350,11 @@ export type WebviewToHost =
   | { type: "skillChanges"; name: string }
   /** Capabilities: open an installed skill's repo on GitHub. */
   | { type: "openRepo"; repo: string };
+
+/** The waiting changes "Approve all" takes: every one that can still be
+ *  applied. A merge goes whole or not at all, so one stale change keeps its
+ *  whole merge out. */
+export function approvable(pending: ProposalRow[]): ProposalRow[] {
+  const staleGroups = new Set(pending.flatMap((p) => (p.group && p.stale ? [p.group] : [])));
+  return pending.filter((p) => !p.stale && !(p.group && staleGroups.has(p.group)));
+}

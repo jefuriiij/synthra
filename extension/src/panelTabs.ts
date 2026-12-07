@@ -268,10 +268,21 @@ function capabilitiesTab(p: PanelsPayload, keys: Keys): CapabilitiesTab {
   }
 
   const checked = c.updates ? ms(c.updates.checked_at) : undefined;
+  const fb = c.from_backup;
+  const count = (n: unknown) => (typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 0);
+  const fromBackup =
+    fb && (count(fb.skills) || count(fb.plugins))
+      ? {
+          from: typeof fb.from === "string" && /^\d{4}-\d{2}-\d{2}$/.test(fb.from) ? fb.from : "",
+          skills: count(fb.skills),
+          plugins: count(fb.plugins),
+        }
+      : undefined;
   return {
     ...(checked !== undefined && c.updates
       ? { updates: { checkedAt: checked, errors: c.updates.errors } }
       : {}),
+    ...(fromBackup ? { fromBackup } : {}),
     skills: c.skills.map((i) => row("skills", i)),
     agents: c.agents.map((i) => row("agents", i)),
     mcp: c.mcp.map((i) => row("mcp", i)),
@@ -315,6 +326,13 @@ const FIX_NAME = "[A-Za-z0-9][A-Za-z0-9._:-]{0,127}";
 const FIX_SENTENCE = `Fix my stuck skill updates\\. Call the tool mcp__synthra__skill_updates with action list and names ${FIX_NAME}(, ${FIX_NAME})*\\. Then follow the steps it returns\\.`;
 export const FIX_REQUEST_RE = new RegExp(`^${FIX_SENTENCE}$`);
 export const FIX_COMMAND_RE = new RegExp(`^claude "${FIX_SENTENCE}"$`);
+
+// "Install with Claude" (extension 0.42, Synthra 0.53+): one fixed sentence
+// that hands what a restored backup lists, and this machine lacks, to Claude.
+// The list stays in the engine's tool; only this exact text is ever typed.
+export const INSTALL_REQUEST =
+  "Install what my Synthra backup lists and this machine is missing. Call the tool mcp__synthra__skill_updates with action missing. Then follow the steps it returns.";
+export const INSTALL_COMMAND = `claude "${INSTALL_REQUEST}"`;
 
 /** A skill whose update Claude has to sort out: its repo removed it, or it
  *  moved there (Update finds most of those; Fix is for the ones it can't). */
@@ -409,6 +427,7 @@ function learningTab(
       ...(x.reason ? { reason: x.reason } : {}),
       at: ms(x.ts) ?? now,
       stale: x.stale,
+      ...(x.power === true ? { power: true as const } : {}),
       diff: keys.target(proposalDiff(x)),
     })),
     recent: l.recent.map((e) => {

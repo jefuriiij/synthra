@@ -127,12 +127,12 @@ describe("backup, then restore on a new machine", () => {
       {
         name: "ask-sonner",
         source: "emilkowalski/skills",
-        command: "npx skills add emilkowalski/skills -g -s ask-sonner",
+        command: "npx -y skills add emilkowalski/skills -g -s ask-sonner -y",
       },
       {
         name: "react:components",
         source: "google-labs-code/stitch-skills",
-        command: "npx skills add google-labs-code/stitch-skills -g -s react:components",
+        command: "npx -y skills add google-labs-code/stitch-skills -g -s react:components -y",
       },
     ]);
 
@@ -351,6 +351,17 @@ describe("restore trusts a backup only as far as Claude", () => {
     expect(await exists(join(g, "tooled", "SKILL.md"))).toBe(false);
     const waiting = (await listPending(b.paths.skillState)).map((p) => p.file ?? p.name);
     expect(waiting.sort()).toEqual(["runner", "scripts/go.sh", "tooled"]);
+
+    // The same backup again before the OK: nothing waits twice (v0.53).
+    const again = await restoreBackup(b.paths, backup, { home: b.home });
+    expect(again.waiting).toEqual([]);
+    expect(
+      again.skipped
+        .filter((x) => x.why === "it already waits for your OK")
+        .map((x) => x.name)
+        .sort(),
+    ).toEqual(["runner", "tooled"]);
+    expect(await listPending(b.paths.skillState)).toHaveLength(3);
   });
 
   // v0.49.1: the 0.49.0 check looked for "scripts/" and two keys only.

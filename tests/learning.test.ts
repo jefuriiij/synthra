@@ -17,13 +17,16 @@ import {
   createSkill,
   listPending,
   markViewed,
+  newId,
   patchSkill,
   readLedger,
+  renderSkill,
   restoreSkill,
   skillLockPath,
+  submit,
 } from "../src/learn/skills.js";
 import { readPins, setPin } from "../src/learn/curator.js";
-import { handleAnswerGroup, handleDelete } from "../src/server/routes/learning.js";
+import { handleAnswerAll, handleAnswerGroup, handleDelete } from "../src/server/routes/learning.js";
 import type { ServerContext } from "../src/server/context.js";
 import { startServer } from "../src/server/http.js";
 import { handlePanels } from "../src/server/routes/panels.js";
@@ -535,5 +538,78 @@ describe("POST /skills/answer-group", () => {
       applied: 3,
     });
     expect(await listPending(paths.skillState)).toEqual([]);
+  });
+
+  it("goes whole in Approve all, and not at all when it changed since the user looked", async () => {
+    const { paths, pending } = await merge();
+    const ids = (pending.learning?.pending ?? []).map((p) => p.id);
+    const partial = await handleAnswerAll({ ids: ids.slice(1) }, ctxOf(paths));
+    expect(partial).toMatchObject({ ok: true, applied: 0 });
+    expect(partial.failed).toEqual([
+      { name: "css-motion", error: "This merge changed since you looked. Answer it on its own." },
+    ]);
+    expect(await listPending(paths.skillState)).toHaveLength(3);
+    expect(await handleAnswerAll({ ids }, ctxOf(paths))).toEqual({
+      ok: true,
+      applied: 3,
+      failed: [],
+    });
+    expect(await exists(join(paths.contextDir, "skills-archive", "rail-light", "SKILL.md"))).toBe(
+      true,
+    );
+  });
+});
+
+describe("POST /skills/answer-all", () => {
+  it("approves only the changes it is given, a skill before its files, and names what can't go", async () => {
+    const paths = await setup();
+    const g = paths.globalSkillsDir;
+    const wait = (name: string, ts: string, file?: string, after = "x") =>
+      submit(
+        paths,
+        {
+          id: newId(),
+          ts,
+          action: "create",
+          scope: "global",
+          name,
+          path: file ? join(g, name, ...file.split("/")) : join(g, name, "SKILL.md"),
+          ...(file ? { file } : {}),
+          project: paths.projectRoot,
+          before: null,
+          after,
+        },
+        { mustWait: true },
+      );
+    const md = (name: string) =>
+      renderSkill({ name, description: `Use when ${name}.`, body: "1. Do." });
+    // The script is older than its SKILL.md: order is by kind, not by time.
+    await wait("runner", "2026-12-01T00:00:00.000Z", "scripts/go.sh", "echo hi");
+    await wait("runner", "2026-12-02T00:00:00.000Z", undefined, md("runner"));
+    await wait("notes", "2026-12-02T00:00:00.000Z", "references/a.md", "# A");
+    await wait("notes", "2026-12-02T00:00:00.000Z", undefined, md("notes"));
+    await wait("taken", "2026-12-02T00:00:00.000Z", undefined, md("taken"));
+    await wait("later", "2026-12-03T00:00:00.000Z", undefined, md("later"));
+    // "taken" appeared on disk since: it can't be applied.
+    await mkdir(join(g, "taken"), { recursive: true });
+    await writeFile(join(g, "taken", "SKILL.md"), "mine", "utf8");
+
+    const panel = await handlePanels(ctxOf(paths));
+    const rows = panel.learning?.pending ?? [];
+    expect(rows.filter((p) => p.power).map((p) => p.file ?? p.name)).toEqual(["scripts/go.sh"]);
+    const ids = rows.filter((p) => p.name !== "later").map((p) => p.id);
+
+    const r = await handleAnswerAll({ ids }, ctxOf(paths));
+    expect(r.applied).toBe(4);
+    expect(r.failed).toHaveLength(1);
+    expect(r.failed[0]?.name).toBe("taken");
+    expect(await exists(join(g, "runner", "scripts", "go.sh"))).toBe(true);
+    expect(await exists(join(g, "notes", "references", "a.md"))).toBe(true);
+    // The one the user didn't see still waits, with the one that couldn't go.
+    expect((await listPending(paths.skillState)).map((p) => p.name).sort()).toEqual([
+      "later",
+      "taken",
+    ]);
+    expect(await handleAnswerAll({ ids: [] }, ctxOf(paths))).toMatchObject({ ok: false });
   });
 });

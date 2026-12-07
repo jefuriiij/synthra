@@ -11,6 +11,8 @@ import {
   canFix,
   FIX_COMMAND_RE,
   FIX_REQUEST_RE,
+  INSTALL_COMMAND,
+  INSTALL_REQUEST,
   mergePrompt,
   messageTabs,
   REPO_RE,
@@ -18,6 +20,11 @@ import {
   UPDATE_COMMAND_RE,
 } from "../extension/src/panelTabs.js";
 import { fixCommand, fixSentence } from "../src/learn/skill-fix.js";
+import {
+  INSTALL_COMMAND as ENGINE_COMMAND,
+  INSTALL_SENTENCE,
+} from "../src/learn/restore-missing.js";
+import { approvable } from "../extension/src/shared/tabs.js";
 import { type PanelsPayload, proposalTitle } from "../extension/src/panelTrees.js";
 
 const ROOT = "/work/aster";
@@ -549,5 +556,78 @@ describe("what a waiting change is called", () => {
       "Merge into css-motion:",
     );
     expect(proposalTitle({ ...base, action: "archive" })).toBe("Archive");
+  });
+});
+
+// Extension 0.42 (Synthra 0.53+): Approve all, and what a backup lists.
+describe("Approve all and the backup's missing list", () => {
+  const row = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    ts: "2026-12-07T00:00:00.000Z",
+    action: "create" as const,
+    scope: "global" as const,
+    name: id,
+    path: `/h/.claude/skills/${id}/SKILL.md`,
+    description: "",
+    before: null,
+    after: "x",
+    stale: false,
+    ...over,
+  });
+
+  it("takes every change that can still go, and keeps a merge whole", () => {
+    const view = buildTabs(
+      ROOT,
+      payload({
+        learning: {
+          approval: true,
+          pending: [
+            row("a", { power: true }),
+            row("b"),
+            row("c", { stale: true }),
+            row("m1", { group: "merge:x" }),
+            row("m2", { group: "merge:x", stale: true }),
+          ],
+          recent: [],
+          learned: [],
+        },
+      }),
+    ).view;
+    const pending = view.learning?.pending ?? [];
+    expect(pending.filter((p) => p.power).map((p) => p.id)).toEqual(["a"]);
+    expect(approvable(pending).map((p) => p.id)).toEqual(["a", "b"]);
+  });
+
+  it("shows how much a restored backup still lacks, and only sane numbers", () => {
+    const tabs = (from_backup: unknown) =>
+      buildTabs(
+        ROOT,
+        payload({
+          capabilities: {
+            skills: [],
+            agents: [],
+            mcp: [],
+            scanned_at: "2026-10-02T00:00:00.000Z",
+            from_backup: from_backup as { from: string; skills: number; plugins: number },
+          },
+        }),
+      ).view.capabilities;
+    expect(tabs({ from: "2026-12-05", skills: 3, plugins: 2 })?.fromBackup).toEqual({
+      from: "2026-12-05",
+      skills: 3,
+      plugins: 2,
+    });
+    expect(tabs({ from: "<b>", skills: -1, plugins: 1 })?.fromBackup).toEqual({
+      from: "",
+      skills: 0,
+      plugins: 1,
+    });
+    expect(tabs({ from: "2026-12-05", skills: 0, plugins: 0 })?.fromBackup).toBeUndefined();
+    expect(tabs(undefined)?.fromBackup).toBeUndefined();
+  });
+
+  it("starts Claude only with the engine's one install sentence", () => {
+    expect(INSTALL_REQUEST).toBe(INSTALL_SENTENCE);
+    expect(INSTALL_COMMAND).toBe(ENGINE_COMMAND);
   });
 });

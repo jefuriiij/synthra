@@ -100,6 +100,8 @@ export interface PanelsPayload {
     error?: string;
     /** The last update check (0.38+). */
     updates?: { checked_at: string; errors: string[] };
+    /** What a restored backup lists and this machine still lacks (0.53+). */
+    from_backup?: { from: string; skills: number; plugins: number };
   };
   agents: {
     since: string;
@@ -136,6 +138,8 @@ export interface PanelLearning {
     before: string | null;
     after: string;
     stale: boolean;
+    /** More than plain notes (0.53+). */
+    power?: true;
   }[];
   recent: {
     id: string;

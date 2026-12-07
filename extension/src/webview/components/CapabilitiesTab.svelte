@@ -271,6 +271,44 @@
 {#if c.error}
   <p class="stale">Synthra couldn't list your skills and tools: {c.error}</p>
 {:else}
+  {#if c.fromBackup}
+    {@const fb = c.fromBackup}
+    <div class="mergebar">
+      <Icon name="package" size={16} class="syn" />
+      <div class="stack">
+        <strong>
+          {[fb.skills ? plural(fb.skills, "installed skill") : "", fb.plugins ? plural(fb.plugins, "plugin") : ""]
+            .filter(Boolean)
+            .join(" and ")} from your backup{fb.from ? ` of ${fb.from}` : ""} {fb.skills + fb.plugins === 1 ? "is" : "are"} not on this machine
+        </strong>
+        <span class="small muted">
+          Claude installs the newest version of each from where it came from. It shows you one plan first and waits for your OK.
+        </span>
+        {#if store.skillErrors.missing}<span class="stale">{store.skillErrors.missing}</span>{/if}
+      </div>
+      <button type="button" class="btn primary" disabled={store.skillBusy.missing} onclick={() => store.installMissing()}>
+        <Icon name="robot" size={13} /> Install with Claude
+      </button>
+      <button
+        type="button"
+        class="link-btn small"
+        title="Puts the same request on the clipboard, to paste in a Claude Code chat that is open already."
+        disabled={store.skillBusy.missing}
+        onclick={() => store.installMissing(true)}
+      >
+        Copy request
+      </button>
+      <button
+        type="button"
+        class="link-btn small"
+        title="Forget this list. Restore the backup again to get it back."
+        disabled={store.skillBusy.missing}
+        onclick={() => store.dismissMissing()}
+      >
+        Dismiss
+      </button>
+    </div>
+  {/if}
   <div class="bar">
     <div class="seg" role="group" aria-label="What to list">
       {#each KINDS as k (k.id)}

@@ -35,6 +35,7 @@ import {
   writeSupportFile,
 } from "../learn/skills.js";
 import { fixRequestText, keepSkill, stuckSkills } from "../learn/skill-fix.js";
+import { missingNow, missingRequestText } from "../learn/restore-missing.js";
 import { appendAccess } from "../learn/store.js";
 import type { AccessEvent } from "../learn/usage.js";
 import { recallEntries, rememberEntry } from "../memory/index.js";
@@ -362,15 +363,15 @@ const TOOLS = [
   {
     name: "skill_updates",
     description:
-      "Skills installed with `npx skills` whose update is stuck: removed from their repo, moved inside it, or changed here by the user. Use it when the user asks to fix stuck skill updates. action list: the facts about each stuck skill and the steps to fix them. Follow those steps: show one plan and wait for the user's OK before any command. action keep: the user keeps their copy of a skill its repo removed; Synthra then stops marking it.",
+      "Skills installed with `npx skills` whose update is stuck: removed from their repo, moved inside it, or changed here by the user. Use it when the user asks to fix stuck skill updates. action list: the facts about each stuck skill and the steps to fix them. Follow those steps: show one plan and wait for the user's OK before any command. action keep: the user keeps their copy of a skill its repo removed; Synthra then stops marking it. action missing: the skills and plugins a restored Synthra backup lists that this machine doesn't have, with the steps to install them; use it when the user asks to install what their backup is missing.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["list", "keep"],
+          enum: ["list", "keep", "missing"],
           description:
-            "list: the stuck skills (all, or the ones in `names`) with the steps. keep: mark `name` as kept.",
+            "list: the stuck skills (all, or the ones in `names`) with the steps. keep: mark `name` as kept. missing: what the restored backup lists and this machine lacks, with the steps.",
         },
         names: {
           type: "array",
@@ -1590,7 +1591,9 @@ function outcomeText(o: Outcome, verb: string): ReturnType<typeof textContent> {
 }
 
 /** Stuck updates of installed skills: the facts and the steps for Claude, and
- *  "keep" for a skill its repo removed (v0.50, src/learn/skill-fix.ts). */
+ *  "keep" for a skill its repo removed (v0.50, src/learn/skill-fix.ts).
+ *  "missing": what a restored backup lists and this machine lacks (v0.53,
+ *  src/learn/restore-missing.ts). */
 async function skillUpdates(args: Record<string, unknown> | undefined, ctx: ServerContext) {
   const action = typeof args?.action === "string" ? args.action : "";
   if (action === "keep") {
@@ -1602,7 +1605,10 @@ async function skillUpdates(args: Record<string, unknown> | undefined, ctx: Serv
       `Kept: "${name}" stays as it is. Synthra offers it no update and no longer marks it. ("Allow updates" in the Capabilities tab undoes this.)`,
     );
   }
-  if (action !== "list") return errorContent("skill_updates: `action` must be 'list' or 'keep'.");
+  if (action === "missing") return textContent(missingRequestText(await missingNow(ctx.paths)));
+  if (action !== "list") {
+    return errorContent("skill_updates: `action` must be 'list', 'keep' or 'missing'.");
+  }
   // A model may send "a, b" where the schema says a list: take both.
   const raw = args?.names;
   const given = Array.isArray(raw)

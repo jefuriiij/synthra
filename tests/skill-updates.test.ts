@@ -26,6 +26,7 @@ import {
   keepSkill,
   stuckSkills,
 } from "../src/learn/skill-fix.js";
+import { addWanted } from "../src/learn/restore-missing.js";
 import type { ServerContext } from "../src/server/context.js";
 import { handleMcpRequest } from "../src/server/mcp.js";
 import { handlePanels } from "../src/server/routes/panels.js";
@@ -636,5 +637,17 @@ describe("stuck updates go to Claude", () => {
     expect((await updateFacts(paths)).held.has("gone")).toBe(true);
     expect((await call({ action: "keep", name: "fresh" })).isError).toBe(true);
     expect((await call({ action: "nope" })).isError).toBe(true);
+    // v0.53: what a restored backup lists and this machine lacks.
+    expect((await call({ action: "missing" })).content[0]?.text).toBe(
+      "Nothing from your Synthra backup is missing on this machine.",
+    );
+    await addWanted(paths.skillState, {
+      from: "2026-12-05",
+      skills: [{ name: "not-here", source: "owner/repo" }],
+      plugins: [],
+    });
+    const missing = (await call({ action: "missing" })).content[0]?.text ?? "";
+    expect(missing).toContain("- `owner/repo`: `not-here`");
+    expect(missing).toContain("# Steps");
   });
 });

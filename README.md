@@ -95,9 +95,9 @@ Savings depend on the work. A refactor leans on the graph much more than a marku
 
 | Tab | What you see |
 |---|---|
-| **Learning** | Skills waiting for your OK, with why Claude wants them and the change (a merge comes as one card). The Curator's stale and archived skills, with Add to favorites and Restore. |
+| **Learning** | Skills waiting for your OK, with why Claude wants them and the change (a merge comes as one card). **Approve all** takes every waiting change at once, after one check that says how many are scripts or tool permissions. The Curator's stale and archived skills, with Add to favorites and Restore. |
 | **Memory** | The project memory, the notes about you, and the session notes for this branch. |
-| **Capabilities** | Every skill, agent, connected tool (MCP server) and plugin Claude Code can use, in sections you can fold: this project, yours, each GitHub repo you installed skills from (`npx skills`), and each plugin. Chips: **Made by Synthra**, **Favorites** and **Updates**. Each skill shows how often it was used and its side files. Its ⋯ menu opens, edits, stars, merges or deletes it (a delete moves it to the archive, so Restore brings it back). **Check for updates** asks GitHub which installed skills have a newer version (see below). |
+| **Capabilities** | Every skill, agent, connected tool (MCP server) and plugin Claude Code can use, in sections you can fold: this project, yours, each GitHub repo you installed skills from (`npx skills`), and each plugin. Chips: **Made by Synthra**, **Favorites** and **Updates**. Each skill shows how often it was used and its side files. Its ⋯ menu opens, edits, stars, merges or deletes it (a delete moves it to the archive, so Restore brings it back). **Check for updates** asks GitHub which installed skills have a newer version (see below). After a restore, a bar counts the installed skills and plugins from the backup that are not here yet, with **Install with Claude**. |
 | **Agents** | The helper agents Claude started this week, and the task it gave each one. |
 | **Settings** | The memory and skill reminders, the memory size limits, skill approval and the Curator. **Back up** and **Restore** for a new device. |
 
@@ -231,7 +231,7 @@ syn recount [path]        # Rebuild this project's cost log from Claude Code's
 
 ### Moving to a new device
 
-Project skills and `.synthra/MEMORY.md` travel with each project's git repo. Everything else Synthra keeps lives on one machine, so take a backup: **Back up...** in the Settings tab, or `syn backup`. On the new device, **Restore from backup...** (or `syn restore <file>`) adds the skills that are missing, combines the notes about you, favorites and history, keeps any setting already set there, and moves paths from the old home folder to the new one (Windows, macOS and Linux). A skill that differs from the new device's copy waits in the Learning tab, so nothing is overwritten. Installed skills (`npx skills`) come back from their source with one **Reinstall** button. The file holds your notes about yourself: keep it private.
+Project skills and `.synthra/MEMORY.md` travel with each project's git repo. Everything else Synthra keeps lives on one machine, so take a backup: **Back up...** in the Settings tab, or `syn backup`. On the new device, **Restore from backup...** (or `syn restore <file>`) adds the skills that are missing, combines the notes about you, favorites and history, keeps any setting already set there, and moves paths from the old home folder to the new one (Windows, macOS and Linux). A skill that differs from the new device's copy waits in the Learning tab, so nothing is overwritten. Installed skills (`npx skills`) and Claude Code plugins come back from their source: **Install with Claude** (in Settings after the restore, and in Capabilities) starts Claude Code, which shows you one plan, waits for your OK, then installs the newest version of each. Backups made before 0.53 have no plugin list. Restoring the same file again adds nothing twice. The file holds your notes about yourself: keep it private.
 
 ---
 

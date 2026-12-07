@@ -31,7 +31,8 @@ class Store {
   restoring = $state(false);
   restoreLines = $state<string[]>([]);
   restoreError = $state("");
-  reinstall = $state(0);
+  /** Installed skills and plugins from the restored backup not on this machine. */
+  missing = $state(0);
   /** The update check of installed skills, in the Capabilities tab. */
   checkingUpdates = $state(false);
   updatesText = $state("");
@@ -57,7 +58,7 @@ class Store {
     } else if (msg.type === "restoreResult") {
       this.restoring = false;
       this.restoreLines = msg.lines;
-      this.reinstall = msg.reinstall;
+      this.missing = msg.missing;
       this.restoreError = msg.error;
     } else if (msg.type === "updatesResult") {
       this.checkingUpdates = false;
@@ -90,6 +91,29 @@ class Store {
     this.curatorBusy = { ...this.curatorBusy, [target]: true };
     this.curatorErrors = { ...this.curatorErrors, [target]: "" };
     post(a);
+  }
+
+  /** "Approve all": these waiting changes (the host asks first). Busy and
+   *  errors under "all". */
+  answerAll(ids: string[]): void {
+    this.answering = { ...this.answering, all: true };
+    this.answerErrors = { ...this.answerErrors, all: "" };
+    post({ type: "answerAll", ids });
+  }
+
+  /** Hand what the restored backup lists, and this machine lacks, to Claude;
+   *  with `copy`, the request goes on the clipboard. Busy under "missing". */
+  installMissing(copy = false): void {
+    this.skillBusy = { ...this.skillBusy, missing: true };
+    this.skillErrors = { ...this.skillErrors, missing: "" };
+    post({ type: "installMissing", ...(copy ? { copy: true } : {}) });
+  }
+
+  /** Forget that list. */
+  dismissMissing(): void {
+    this.skillBusy = { ...this.skillBusy, missing: true };
+    this.skillErrors = { ...this.skillErrors, missing: "" };
+    post({ type: "dismissMissing" });
   }
 
   /** Approve or reject every change of one merge. */
@@ -167,12 +191,8 @@ class Store {
     this.restoring = true;
     this.restoreLines = [];
     this.restoreError = "";
-    this.reinstall = 0;
+    this.missing = 0;
     post({ type: "restoreBackup" });
-  }
-
-  runReinstall(): void {
-    post({ type: "reinstall" });
   }
 
   /** Change a setting; null = back to its default. */

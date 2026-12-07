@@ -143,6 +143,7 @@
           {#each store.restoreLines as line, i (i)}<li>{line}</li>{/each}
         </ul>
       {/if}
+      {#if store.missing && store.skillErrors.missing}<span class="stale">{store.skillErrors.missing}</span>{/if}
     </div>
     <div class="backup-actions">
       <button type="button" class="btn" disabled={store.backingUp} onclick={() => store.backup()}>
@@ -151,9 +152,15 @@
       <button type="button" class="btn" disabled={store.restoring} onclick={() => store.restore()}>
         {store.restoring ? "Restoring..." : "Restore from backup..."}
       </button>
-      {#if store.reinstall}
-        <button type="button" class="btn primary" onclick={() => store.runReinstall()}>
-          Reinstall {store.reinstall} installed skill{store.reinstall === 1 ? "" : "s"}
+      {#if store.missing}
+        <button
+          type="button"
+          class="btn primary"
+          title="Starts Claude Code in a terminal. It shows you one plan and waits for your OK, then installs the newest version of each from where it came from."
+          disabled={store.skillBusy.missing}
+          onclick={() => store.installMissing()}
+        >
+          <Icon name="robot" size={13} /> Install {store.missing} with Claude
         </button>
       {/if}
     </div>

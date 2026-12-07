@@ -5,6 +5,9 @@
 //   POST /skills/hold {name, on}          never offer x an update (or again)
 //   POST /skills/update-command {names}   the command the IDE runs to update
 //   POST /skills/fix-command {names}      the command that hands stuck ones to Claude
+//   POST /skills/missing/command          the command that hands what a restored
+//                                         backup lists, and this machine lacks, to Claude
+//   POST /skills/missing/dismiss          forget that list
 //
 // Only names in the lock file are taken; a held skill gets no command.
 
@@ -20,6 +23,12 @@ import {
   updateDiff,
 } from "../../learn/skill-updates.js";
 import { fixCommand, fixSentence } from "../../learn/skill-fix.js";
+import {
+  INSTALL_COMMAND,
+  INSTALL_SENTENCE,
+  forgetWanted,
+  missingNow,
+} from "../../learn/restore-missing.js";
 import { skillLockPath } from "../../learn/skills.js";
 import type { ServerContext } from "../context.js";
 
@@ -103,4 +112,23 @@ export async function handleFixCommand(
   return command && request
     ? { ok: true, command, request }
     : { ok: false, error: "Only skills installed with npx skills can be fixed here." };
+}
+
+/**
+ * POST /skills/missing/command: how the IDE hands what a restored backup lists,
+ * and this machine lacks, to Claude (v0.53). The sentence is fixed: the list
+ * itself stays in the `skill_updates` tool (action missing).
+ */
+export async function handleMissingCommand(
+  ctx: ServerContext,
+): Promise<{ ok: true; command: string; request: string } | Fail> {
+  return (await missingNow(ctx.paths))
+    ? { ok: true, command: INSTALL_COMMAND, request: INSTALL_SENTENCE }
+    : { ok: false, error: "Nothing from your backup is missing here." };
+}
+
+/** POST /skills/missing/dismiss: the user doesn't want the rest. */
+export async function handleMissingDismiss(ctx: ServerContext): Promise<{ ok: true }> {
+  await forgetWanted(ctx.paths.skillState);
+  return { ok: true };
 }

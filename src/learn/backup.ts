@@ -5,15 +5,18 @@
 // (~/.claude/skills, with their support files; a linked one as a plain copy),
 // ~/.synthra/USER.md, settings, favorites, use counts, the archive, and the
 // skill history with the texts its diffs show. Installed skills (npx skills)
-// go in only as a list, to reinstall from their source; plugin and
-// claude.ai-synced skills come back on their own. Project skills and
+// and Claude Code plugins go in only as a list, to install again from their
+// source (plugins since v0.53: a new machine doesn't have them). Skills synced
+// from claude.ai come back on their own. Project skills and
 // .synthra/MEMORY.md travel with each project's git repo.
 //
 // Restore merges and never overwrites: a skill not on this machine is added;
 // the same skill with another text waits in the Learning tab as a change; the
 // notes about the user are combined; favorites, use counts, history and the
 // archive are joined; settings already set here stay. Paths under the old home
-// folder are moved to this one, across Windows, macOS and Linux.
+// folder are moved to this one, across Windows, macOS and Linux. Installed
+// skills and plugins that aren't here go on a list (restore-missing.ts) that
+// Claude can install from.
 
 import type { Dirent } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -33,6 +36,16 @@ import { readJsonFile, updateTextFile, writeJsonAtomic } from "../shared/json-st
 import { type SynthraPaths, pathKey } from "../shared/paths.js";
 import { SETTINGS, coerce, settingsPath } from "../shared/settings.js";
 import { type Usage, mergeUsage, readPins, readUsage, setPin } from "./curator.js";
+import {
+  INSTALL_COMMAND,
+  PLUGIN_ID_RE,
+  type WantedPlugin,
+  addWanted,
+  oneSourcePerMarket,
+  plainSource,
+  pluginsForBackup,
+  userPlugins,
+} from "./restore-missing.js";
 import {
   type Proposal,
   type SkillEvent,
@@ -87,6 +100,8 @@ export interface Backup {
   archive: { dir: string; files: BackupFile[] }[];
   /** Installed skills (npx skills): reinstalled from their source. */
   installed: { name: string; source: string }[];
+  /** Claude Code plugins installed for the user (v0.53; absent before). */
+  plugins?: WantedPlugin[];
 }
 
 /** A file bigger than this is left out (skills are text; this is a backup of
@@ -183,6 +198,7 @@ export async function createBackup(
     blobs,
     archive,
     installed: [...lock.entries()].map(([name, source]) => ({ name, source })),
+    plugins: await pluginsForBackup(paths),
   };
 }
 
@@ -206,13 +222,14 @@ export interface RestoreReport {
   archived: number;
   /** Installed skills that aren't here: the command that brings each back. */
   reinstall: { name: string; source: string; command: string }[];
+  /** Plugins that aren't here (v0.53). */
+  plugins: WantedPlugin[];
 }
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SEGMENT_RE = /^[A-Za-z0-9_][A-Za-z0-9._ -]*$/;
 /** Installed skills may carry a namespace ("react:components"). */
 const INSTALLED_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const SOURCE_RE = /^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+|https:\/\/[A-Za-z0-9./_-]+)$/;
 
 /** A relative "a/b/c.md" that stays inside its folder, or null. */
 function safeRel(rel: unknown): string | null {
@@ -297,6 +314,18 @@ export function newSkillMustWait(files: BackupFile[]): boolean {
 }
 
 /**
+ * Whether one file of a skill is more than plain notes: a support file outside
+ * references/ and templates/, or a SKILL.md with extra powers in its
+ * frontmatter or a shell command it runs as it loads. The test
+ * newSkillMustWait makes, for one file. "Approve all" in the IDE counts these
+ * (v0.53).
+ */
+export function moreThanNotes(file: string | undefined, text: string): boolean {
+  if (file !== undefined) return !NOTE_DIRS.some((d) => file.startsWith(d));
+  return runsShellOnLoad(text) || !plainFrontmatter(text);
+}
+
+/**
  * Whether SKILL.md's frontmatter only describes the skill. Without a YAML
  * parser, so it fails closed: anything a YAML reader could take another way
  * (a lone "\r" line break, a "---" with spaces, tabs, an indented block, a key
@@ -367,6 +396,7 @@ export async function restoreBackup(
     history: 0,
     archived: 0,
     reinstall: [],
+    plugins: [],
   };
 
   // Skills.
@@ -404,9 +434,16 @@ export async function restoreBackup(
       // Claude writes (v0.49); before, a restore put it live unseen.
       if (newSkillMustWait(files)) {
         let n = 0;
+        let unsure = 0;
         for (const f of files) {
           const rel = safeRel(f.path);
           if (!rel || typeof f.text !== "string") continue;
+          // The same backup restored twice before the OK: the file waits
+          // already. Before v0.53 each restore added it again.
+          if (await waitingFor(state, join(dir, ...rel.split("/")))) {
+            unsure++;
+            continue;
+          }
           const isSkill = rel === "SKILL.md";
           await submit(
             paths,
@@ -428,7 +465,9 @@ export async function restoreBackup(
           n++;
         }
         if (n) report.waiting.push(s.name);
-        else report.skipped.push({ name: s.name, why: "no files could be restored" });
+        else if (unsure) {
+          report.skipped.push({ name: s.name, why: "it already waits for your OK" });
+        } else report.skipped.push({ name: s.name, why: "no files could be restored" });
         continue;
       }
       let n = 0;
@@ -629,17 +668,32 @@ export async function restoreBackup(
     });
   }
 
-  // Installed skills that aren't here: the installer brings them back.
+  // Installed skills and plugins that aren't here: their source brings the
+  // newest version back. They go on a list Claude can install from.
   const lock = await readSkillLock(skillLockPath(paths, "global"));
-  for (const i of b.installed ?? []) {
-    if (!i || !INSTALLED_RE.test(String(i.name)) || !SOURCE_RE.test(String(i.source))) continue;
+  for (const i of Array.isArray(b.installed) ? b.installed : []) {
+    if (!i || !INSTALLED_RE.test(String(i.name)) || !plainSource(i.source)) continue;
     if (lock.has(i.name) || (await findSkill(paths, i.name, "global"))) continue;
     report.reinstall.push({
       name: i.name,
       source: i.source,
-      command: `npx skills add ${i.source} -g -s ${i.name}`,
+      command: `npx -y skills add ${i.source} -g -s ${i.name} -y`,
     });
   }
+  const pluginsHere = await userPlugins(paths);
+  const plugins = (Array.isArray(b.plugins) ? b.plugins : []).filter(
+    (p): p is WantedPlugin => !!p && PLUGIN_ID_RE.test(String(p.id)) && plainSource(p.source),
+  );
+  for (const p of oneSourcePerMarket(
+    plugins.map((p) => ({ id: p.id, source: p.source, enabled: p.enabled !== false })),
+  )) {
+    if (!pluginsHere.has(p.id)) report.plugins.push(p);
+  }
+  await addWanted(state, {
+    from: /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : "",
+    skills: report.reinstall.map(({ name, source }) => ({ name, source })),
+    plugins: report.plugins,
+  });
   return report;
 }
 
@@ -677,13 +731,28 @@ export function restoreSummary(r: RestoreReport, { commands = true } = {}): stri
   if (r.favorites) lines.push(`${plural(r.favorites, "favorite")} added`);
   if (r.history) lines.push(`${plural(r.history, "history event")} added`);
   if (r.archived) lines.push(`${plural(r.archived, "archived skill")} added`);
-  if (r.reinstall.length) {
-    lines.push(
-      commands
-        ? `${plural(r.reinstall.length, "installed skill")} to reinstall:`
-        : `${plural(r.reinstall.length, "installed skill")} to reinstall from their source`,
-    );
-    if (commands) for (const i of r.reinstall) lines.push(`  ${i.command}`);
+  const missing = [
+    r.reinstall.length ? plural(r.reinstall.length, "installed skill") : "",
+    r.plugins.length ? plural(r.plugins.length, "plugin") : "",
+  ].filter(Boolean);
+  if (missing.length) {
+    const what = `${missing.join(" and ")} from the backup ${r.reinstall.length + r.plugins.length === 1 ? "is" : "are"} not on this machine.`;
+    if (!commands) {
+      lines.push(`${what} Install them with Claude: the button below, or in the Capabilities tab.`);
+    } else {
+      lines.push(`${what} To install them:`);
+      for (const source of new Set(r.plugins.map((p) => p.source))) {
+        lines.push(`  claude plugin marketplace add ${source}`);
+      }
+      for (const p of r.plugins) {
+        lines.push(`  claude plugin install ${p.id} -s user${p.enabled ? "" : "   (it was off)"}`);
+      }
+      for (const i of r.reinstall) lines.push(`  ${i.command}`);
+      lines.push(
+        "Or let Claude do it (it shows a plan first). In a project where Synthra runs:",
+        `  ${INSTALL_COMMAND}`,
+      );
+    }
   }
   if (!lines.length)
     lines.push("Nothing to do: this machine already has everything in the backup.");

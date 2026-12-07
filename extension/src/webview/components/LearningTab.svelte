@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { LearningTab, ProposalRow } from "../../shared/tabs";
+  import { type LearningTab, type ProposalRow, approvable } from "../../shared/tabs";
   import { plural, relativeTime } from "../../shared/time";
   import { store } from "../lib/store.svelte";
   import Icon from "./Icon.svelte";
@@ -27,6 +27,9 @@
     for (const p of l.pending) if (p.group) m.set(p.group, [...(m.get(p.group) ?? []), p]);
     return [...m.entries()];
   });
+  /** What "Approve all" takes: every change that can still be applied. */
+  const ready = $derived(approvable(l.pending));
+  const power = $derived(ready.filter((p) => p.power).length);
   const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 
   const headline = $derived.by(() => {
@@ -56,6 +59,22 @@
 
 {#if l.pending.length}
   <h2 class="section-label">Waiting for your OK <span class="aside">· {l.pending.length}</span></h2>
+  {#if ready.length >= 2}
+    <div class="allbar">
+      <span class="stack">
+        <strong>{ready.length} changes can be approved at once</strong>
+        <span class="small muted">
+          {power
+            ? `${power} of them ${power === 1 ? "is" : "are"} more than plain notes: scripts, other files or tool permissions. You get one check before anything changes.`
+            : "All of them are plain notes: no scripts, no tool permissions."}
+        </span>
+      </span>
+      <button type="button" class="btn primary" disabled={store.answering.all} onclick={() => store.answerAll(ready.map((p) => p.id))}>
+        <Icon name="check" size={13} /> {store.answering.all ? "Approving..." : `Approve all ${ready.length}`}
+      </button>
+    </div>
+  {/if}
+  {#if store.answerErrors.all}<p class="stale">{store.answerErrors.all}</p>{/if}
   <div class="card">
     {#each groups as [group, members] (group)}
       {@const umbrella = members.find((m) => m.action !== "archive")?.name ?? members[0]?.name}
@@ -289,6 +308,21 @@
   }
   .group-head {
     background: var(--syn-tint);
+  }
+  .allbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    border: 1px solid var(--syn-edge);
+    border-radius: 8px;
+    background: var(--syn-tint);
+  }
+  .allbar .stack {
+    min-width: 200px;
   }
   .row.sub {
     padding-left: 38px;

@@ -15,6 +15,8 @@ import {
   canFix,
   FIX_COMMAND_RE,
   FIX_REQUEST_RE,
+  INSTALL_COMMAND,
+  INSTALL_REQUEST,
   mergePrompt,
   messageTabs,
   REPO_RE,
@@ -23,7 +25,14 @@ import {
 } from "./panelTabs";
 import type { PanelTarget } from "./panelTrees";
 import type { PanelsState, SynthraPanels } from "./panels";
-import type { CapabilityRow, HostToWebview, Tab, WebviewToHost } from "./shared/tabs";
+import {
+  type CapabilityRow,
+  type HostToWebview,
+  type ProposalRow,
+  type Tab,
+  type WebviewToHost,
+  approvable,
+} from "./shared/tabs";
 
 export const PANEL_VIEW_TYPE = "synthra.panel";
 
@@ -39,8 +48,8 @@ export class SynthraEditorPanel implements vscode.Disposable {
   private skillRows = new Map<string, CapabilityRow>();
   /** The merge groups the last view's Learning tab showed. */
   private groups = new Set<string>();
-  /** The last restore's reinstall commands: the only ones "reinstall" runs. */
-  private reinstall: string[] = [];
+  /** The waiting changes the last view's Learning tab showed. */
+  private pending: ProposalRow[] = [];
   /** The installed skills the last view offered updates on, by lock name. */
   private installed = new Map<string, CapabilityRow>();
   private readonly disposables: vscode.Disposable[] = [];
@@ -237,28 +246,32 @@ export class SynthraEditorPanel implements vscode.Disposable {
           .restore()
           .catch((e: Error) => ({
             lines: [],
-            reinstall: [],
+            missing: 0,
             error: `The restore failed: ${e.message}`,
           }))
-          .then((r) => {
-            // Only a command the engine wrote, in the shape it writes them.
-            this.reinstall = r.reinstall.filter((c) =>
-              /^npx skills add [A-Za-z0-9_.:/-]+ -g -s [A-Za-z0-9._:-]+$/.test(c),
-            );
-            this.post({
-              type: "restoreResult",
-              lines: r.lines,
-              reinstall: this.reinstall.length,
-              error: r.error,
-            });
-          });
+          .then((r) => this.post({ type: "restoreResult", ...r }));
         return;
       }
-      case "reinstall": {
-        if (this.reinstall.length === 0) return;
-        const t = vscode.window.createTerminal({ name: "Synthra: reinstall skills" });
-        t.show();
-        for (const c of this.reinstall) t.sendText(c);
+      case "installMissing": {
+        void this.runInstall(msg.copy === true)
+          .catch((e: Error) => e.message)
+          .then((error) => this.post({ type: "skillResult", target: "missing", error }));
+        return;
+      }
+      case "dismissMissing": {
+        void this.source
+          .dismissMissing()
+          .catch((e: Error) => e.message)
+          .then((error) => this.post({ type: "skillResult", target: "missing", error }));
+        return;
+      }
+      case "answerAll": {
+        const seen = new Set(Array.isArray(msg.ids) ? msg.ids : []);
+        // Only changes the last view showed and that can still be applied.
+        const rows = approvable(this.pending).filter((p) => seen.has(p.id));
+        void this.approveAll(rows)
+          .catch((e: Error) => e.message)
+          .then((error) => this.post({ type: "answerResult", id: "all", error }));
         return;
       }
       case "checkUpdates": {
@@ -376,9 +389,8 @@ export class SynthraEditorPanel implements vscode.Disposable {
         r.updatable ? [[r.updatable, r] as const] : [],
       ),
     );
-    this.groups = new Set(
-      (built.view.learning?.pending ?? []).flatMap((p) => (p.group ? [p.group] : [])),
-    );
+    this.pending = built.view.learning?.pending ?? [];
+    this.groups = new Set(this.pending.flatMap((p) => (p.group ? [p.group] : [])));
     this.post({ type: "view", view: built.view });
     this.post({ type: "refreshing", on: false });
   }
@@ -413,6 +425,69 @@ export class SynthraEditorPanel implements vscode.Disposable {
     }
     if (!this.folder) return "Open the project's folder first: Claude needs it to reach Synthra.";
     const t = vscode.window.createTerminal({ name: "Synthra: fix skills", cwd: this.folder });
+    t.show();
+    t.sendText(r.command);
+    return "";
+  }
+
+  /**
+   * "Approve all" (extension 0.42, Synthra 0.53+): ask once, in VS Code's own
+   * dialog, saying how many changes are more than plain notes; then approve
+   * exactly these. Returns "" or what didn't go.
+   */
+  private async approveAll(rows: ProposalRow[]): Promise<string> {
+    if (rows.length === 0) return "";
+    const skills = new Set(rows.map((p) => p.name)).size;
+    const power = rows.filter((p) => p.power).length;
+    const left = this.pending.length - approvable(this.pending).length;
+    const pick = await vscode.window.showWarningMessage(
+      `Approve all ${rows.length} waiting changes?`,
+      {
+        modal: true,
+        detail: [
+          `They change ${skills} skill${skills === 1 ? "" : "s"}.`,
+          power
+            ? `${power} of them ${power === 1 ? "is" : "are"} more than plain notes: scripts, other files, or a SKILL.md that asks for tools or runs a command as it loads. Approve all only if you trust where they came from.`
+            : "All of them are plain notes: no scripts, no tool permissions.",
+          left
+            ? `${left} can't be applied any more and ${left === 1 ? "stays" : "stay"}: reject ${left === 1 ? "it" : "them"} on ${left === 1 ? "its" : "their"} own.`
+            : "",
+          "Every change you approve is listed in Recent changes.",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+      },
+      "Approve all",
+    );
+    if (pick !== "Approve all") return "";
+    return this.source.answerAll(rows.map((p) => p.id));
+  }
+
+  /**
+   * Hand what a restored backup lists, and this machine lacks, to Claude
+   * (extension 0.42, Synthra 0.53+), the same way as Fix: Claude Code in a
+   * terminal in the project's folder, or with `copy` the request on the
+   * clipboard. Claude shows a plan and waits for the user's OK.
+   */
+  private async runInstall(copy: boolean): Promise<string> {
+    const r = await this.source.missingCommand();
+    if (r.error) return r.error;
+    // Only the one fixed sentence: this text is typed into a shell.
+    if (r.command !== INSTALL_COMMAND || r.request !== INSTALL_REQUEST) {
+      return "Synthra sent a request this extension won't run.";
+    }
+    if (copy) {
+      await vscode.env.clipboard.writeText(r.request);
+      void vscode.window.showInformationMessage(
+        "Synthra: the install request is on your clipboard. Paste it in a Claude Code chat in this project; Claude shows a plan first and waits for your OK.",
+      );
+      return "";
+    }
+    if (!this.folder) return "Open the project's folder first: Claude needs it to reach Synthra.";
+    const t = vscode.window.createTerminal({
+      name: "Synthra: install from backup",
+      cwd: this.folder,
+    });
     t.show();
     t.sendText(r.command);
     return "";

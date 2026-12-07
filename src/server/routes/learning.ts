@@ -10,6 +10,7 @@
 //   POST /skills/restore {archivePath}   bring an archived skill back
 //   POST /skills/delete {path}   the user deleted a skill in the IDE: archive it
 //   POST /skills/answer-group {group, verdict}   every change of one merge
+//   POST /skills/answer-all {ids}   "Approve all": the changes the user saw
 //   POST /curator/run            "Run now", ignoring the weekly clock
 //
 // Proposals carry their own before/after text; ledger events carry content
@@ -42,6 +43,7 @@ import {
   restoreSkill,
   skillMdOf,
 } from "../../learn/skills.js";
+import { moreThanNotes } from "../../learn/backup.js";
 import { loadConfig } from "../../shared/config.js";
 import { type SynthraPaths, pathKey, sameRoot } from "../../shared/paths.js";
 import type { ServerContext } from "../context.js";
@@ -76,6 +78,9 @@ export interface PanelProposal {
   after: string;
   /** The file changed since the proposal was made: it can't be approved. */
   stale: boolean;
+  /** More than plain notes: a script or other file, or a SKILL.md that asks
+   *  for tools or runs a command as it loads (v0.53). */
+  power?: true;
 }
 
 export interface PanelLearned {
@@ -166,6 +171,9 @@ export async function readLearning(
           after: p.after,
           stale:
             (p.file !== undefined && skillText === null) || (await current(p.path)) !== p.before,
+          ...(p.action !== "archive" && p.action !== "remove" && moreThanNotes(p.file, p.after)
+            ? { power: true as const }
+            : {}),
         };
       }),
     ),
@@ -234,8 +242,20 @@ export async function handleAnswerGroup(
     for (const p of members) await rejectProposal(state, p.id);
     return { ok: true, applied: members.length };
   }
-  const rank = (p: Proposal) => (p.action === "archive" ? 2 : p.file ? 1 : 0);
-  const ordered = [...members].sort((a, b) => rank(a) - rank(b) || (a.ts < b.ts ? -1 : 1));
+  return approveGroup(state, members);
+}
+
+/** A skill's SKILL.md first, then its files, then archives; oldest first. */
+const rank = (p: Proposal) => (p.action === "archive" ? 2 : p.file ? 1 : 0);
+const inOrder = (list: Proposal[]) =>
+  [...list].sort((a, b) => rank(a) - rank(b) || (a.ts < b.ts ? -1 : 1));
+
+/** Every change of one merge, or none: all are checked before any applies. */
+async function approveGroup(
+  state: string,
+  members: Proposal[],
+): Promise<{ ok: boolean; applied: number; error?: string }> {
+  const ordered = inOrder(members);
   const creates = new Set(
     ordered.filter((p) => p.action === "create" && !p.file).map((p) => pathKey(p.path)),
   );
@@ -258,6 +278,65 @@ export async function handleAnswerGroup(
     applied++;
   }
   return { ok: true, applied };
+}
+
+/**
+ * "Approve all" (v0.53): approve the waiting changes the user saw, by id, and
+ * no other: one that came in after the click still waits. A merge goes as one
+ * answer, as on its own card; the rest go in order (each new skill's SKILL.md,
+ * then its files, then archives). One that can't be applied (it changed
+ * since, or its skill is gone) is named in `failed`, and the rest still go.
+ */
+export async function handleAnswerAll(
+  body: { ids?: unknown },
+  ctx: ServerContext,
+): Promise<{
+  ok: boolean;
+  applied: number;
+  failed: { name: string; error: string }[];
+  error?: string;
+}> {
+  const ids = new Set(
+    Array.isArray(body?.ids) ? body.ids.filter((x): x is string => typeof x === "string") : [],
+  );
+  if (ids.size === 0) return { ok: false, applied: 0, failed: [], error: "`ids` is required." };
+  const state = ctx.paths.skillState;
+  const pending = await listPending(state);
+  const groups = mergeGroups(pending);
+  // Never another project's project skill: answer those there.
+  const ours = (p: Proposal) => p.scope === "global" || sameRoot(p.project, ctx.paths.projectRoot);
+  const merges = new Map<string, Proposal[]>();
+  const singles: Proposal[] = [];
+  for (const p of pending) {
+    if (!ids.has(p.id) || !ours(p)) continue;
+    const g = groups.get(p.id);
+    if (g) merges.set(g, [...(merges.get(g) ?? []), p]);
+    else singles.push(p);
+  }
+  let applied = 0;
+  const failed: { name: string; error: string }[] = [];
+  for (const [g, members] of merges) {
+    const whole = pending.filter((p) => groups.get(p.id) === g);
+    const umbrella = whole.find((m) => m.action !== "archive")?.name ?? members[0]?.name ?? "";
+    // A change joined the merge after the user looked: it is not the merge
+    // they saw.
+    if (whole.length !== members.length) {
+      failed.push({
+        name: umbrella,
+        error: "This merge changed since you looked. Answer it on its own.",
+      });
+      continue;
+    }
+    const r = await approveGroup(state, members);
+    applied += r.applied;
+    if (!r.ok) failed.push({ name: umbrella, error: r.error ?? "It was not applied." });
+  }
+  for (const p of inOrder(singles)) {
+    const r = await approveProposal(state, p.id);
+    if (r.ok) applied++;
+    else failed.push({ name: p.file ? `${p.file} in ${p.name}` : p.name, error: r.error });
+  }
+  return { ok: true, applied, failed };
 }
 
 export async function handleBlob(sha: string | undefined, ctx: ServerContext) {
