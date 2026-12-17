@@ -1,0 +1,71 @@
+# Publishes to npm when a version tag (v1.2.3) is pushed.
+#
+# There is no npm token: npm trusts this file in this repo (Trusted Publishing,
+# set on npmjs.com under the package's Settings). npm knows it by its name, so
+# renaming this file stops publishing until the setting there is changed too.
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+jobs:
+  # Installs, tests and packs. Code from dependencies runs here, so this job
+  # can't publish.
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # the "is it on main" check needs the history
+          persist-credentials: false
+      - name: The tag matches package.json and is on main
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME, but package.json says $version."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main."
+            exit 1
+          fi
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22 # the same as ci.yml
+          package-manager-cache: false # no shared cache in a release build
+      - run: npm ci
+      - run: npm run check
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run verify:eol
+      - run: npm pack
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: "*.tgz"
+          if-no-files-found: error
+          retention-days: 7
+
+  # Only uploads the packed file: no checkout, no install, no other code.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # how npm knows it is this workflow
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24 # Trusted Publishing needs npm 11.5.1 or later
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm publish ./*.tgz --access public
