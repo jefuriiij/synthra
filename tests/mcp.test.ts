@@ -569,10 +569,12 @@ describe("find_symbol + duplicate_symbols (v0.12.0)", () => {
     expect(text).toContain('mcp__synthra__graph_read("src/utils.ts::formatDate")');
   });
 
-  it("find_symbol green-lights a genuinely new name", async () => {
+  it("find_symbol speaks for the map only when nothing matches", async () => {
     const g = symGraph([symNode("src/utils.ts", "formatDate", 12, 14)]);
     const text = await callText(g, "find_symbol", { name: "zzznope" });
-    expect(text).toContain("safe to create");
+    expect(text).toContain('No symbol matching "zzznope" in Synthra\'s map');
+    expect(text).toContain("leaves out ignored folders");
+    expect(text).not.toContain("safe to create");
   });
 
   it("duplicate_symbols flags cross-file names, excludes single-file + methods", async () => {

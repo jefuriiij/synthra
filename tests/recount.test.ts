@@ -121,6 +121,11 @@ describe("syn recount", () => {
       join(dir, "s1", "subagents", "agent-k9.jsonl"),
       reply("msg_s", "2026-11-01T10:02:00.000Z", [text, read], usage(3, 4)),
     );
+    // An agent of a workflow the first session ran (v0.54).
+    await put(
+      join(dir, "s1", "subagents", "workflows", "wf_1", "agent-w1.jsonl"),
+      reply("msg_w", "2026-11-01T10:03:00.000Z", [text], usage(6, 7)),
+    );
     // Another project whose path gives the same folder name: not ours.
     await put(join(dir, "s3.jsonl"), [
       prompt("2026-11-01T11:00:00.000Z", join(root, "..", "elsewhere")),
@@ -154,7 +159,7 @@ describe("syn recount", () => {
 
     const plan = await planRecount(paths, { home });
     expect(plan.transcripts).toBe(2);
-    expect(plan.replies).toBe(4); // a, b, c and the subagent's
+    expect(plan.replies).toBe(5); // a, b, c, the subagent's and the workflow's
     expect(plan.since).toBe("2026-11-01T10:00:05.000Z");
     const turns = plan.entries.filter((e) => !e.subagent);
     expect(turns.map((e) => [e.input_tokens, e.output_tokens, e.read_calls])).toEqual([
@@ -162,8 +167,9 @@ describe("syn recount", () => {
       [10, 20, 0],
       [10, 20, 0],
     ]);
-    const [sub] = plan.entries.filter((e) => e.subagent);
+    const [sub, flow] = plan.entries.filter((e) => e.subagent);
     expect(sub).toMatchObject({ subagent: "k9", input_tokens: 3, output_tokens: 4 });
+    expect(flow).toMatchObject({ subagent: "w1", input_tokens: 6, output_tokens: 7 });
     expect(plan.costAfter).toBeLessThan(plan.costBefore * 2);
     expect(plan.costBefore).toBeCloseTo(estimateCostUsd(log[1] as never), 6);
 
@@ -172,13 +178,13 @@ describe("syn recount", () => {
     expect(stamps).toContain("2026-09-01T00:00:00.000Z");
     expect(stamps).toContain("2026-11-01T12:00:00.000Z");
     expect(stamps).not.toContain("2026-11-01T10:00:06.000Z");
-    expect(plan.nextLog).toHaveLength(2 + 4);
+    expect(plan.nextLog).toHaveLength(2 + 5);
 
     const backup = await applyRecount(paths, plan, new Date("2026-11-19T08:00:00.000Z"));
     expect(backup).toMatch(/token_log\.jsonl\.before-recount-20261119T080000$/);
     expect(await readFile(backup as string, "utf8")).toContain("2026-11-01T10:00:06.000Z");
     const written = (await readFile(paths.tokenLog, "utf8")).trim().split("\n");
-    expect(written).toHaveLength(6);
+    expect(written).toHaveLength(7);
     // The Stop hook goes on from the end of each transcript it read.
     expect(await readFile(join(dir, "s1.jsonl.stopoffset"), "utf8")).toBe("6");
     expect(await readFile(join(dir, "s2.jsonl.stopoffset"), "utf8")).toBe("6");

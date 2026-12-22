@@ -4,7 +4,7 @@
 // counts them, once each, as cost but never as replies.
 
 import { describe, expect, it } from "vitest";
-import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -106,6 +106,57 @@ describe("reading a subagent's transcript", () => {
       ["a1", 3],
       ["b2", 1],
     ]);
+  });
+
+  // v0.54: a workflow keeps its agents one folder down, per run.
+  it("reads a workflow's agents too, dated when they ran", async () => {
+    const { ctx, transcript, subs } = await setup();
+    const run = join(subs, "workflows", "wf_1a2b-3c");
+    await mkdir(run, { recursive: true });
+    const file = join(run, "agent-w1.jsonl");
+    await writeFile(file, `${turn("claude-opus-5-5", 40, 2)}\n`);
+    await writeFile(join(run, "journal.jsonl"), `${turn("claude-opus-5-5", 99, 99)}\n`);
+    const ran = new Date("2026-10-05T08:00:00.000Z");
+    await utimes(file, ran, ran);
+
+    await handleLog(
+      {
+        input_tokens: 0,
+        output_tokens: 0,
+        model: "claude-opus-5-5",
+        project: ctx.paths.projectRoot,
+        transcript_path: transcript,
+      },
+      ctx,
+    );
+    const lines = (await readFile(ctx.paths.tokenLog, "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l))
+      .filter((l) => l.subagent);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      subagent: "w1",
+      input_tokens: 40,
+      written_at: ran.toISOString(),
+    });
+    expect(lines[0].at).toBeUndefined();
+    expect(await newSubagentUsage(ctx, transcript)).toEqual([]);
+  });
+
+  // The offsets record kept the newest 500 files only, so a bigger session had
+  // files without an offset, and each Stop counted those again.
+  it("counts a session with more than 500 subagents once", async () => {
+    const { ctx, transcript, subs } = await setup();
+    const names = Array.from({ length: 510 }, (_, i) => `agent-n${i}.jsonl`);
+    await Promise.all(
+      names.map((n) => writeFile(join(subs, n), `${turn("claude-sonnet-5-5", 1, 1)}\n`)),
+    );
+    expect(await newSubagentUsage(ctx, transcript)).toHaveLength(510);
+    expect(await newSubagentUsage(ctx, transcript)).toEqual([]);
+    await appendFile(join(subs, "agent-n0.jsonl"), `${turn("claude-sonnet-5-5", 2, 2)}\n`);
+    expect(await newSubagentUsage(ctx, transcript)).toHaveLength(1);
+    expect(await newSubagentUsage(ctx, transcript)).toEqual([]);
   });
 
   it("ignores a missing or odd transcript path", async () => {

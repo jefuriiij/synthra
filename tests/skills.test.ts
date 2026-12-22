@@ -701,6 +701,27 @@ describe("the skill_manage tool", () => {
     expect(viewed.text).toContain("1. Bump package.json.");
   });
 
+  // v0.54: a missing or misspelled new_string became "", a deletion.
+  it("refuses a patch without new_string, and still deletes with an empty one", async () => {
+    const c = await ctx();
+    await call(c, { action: "create", scope: "project", ...release, reason: "None fits." });
+    const [p] = await listPending(c.paths.skillState);
+    await approveProposal(c.paths.skillState, p!.id);
+    await call(c, { action: "view", name: release.name });
+    const patch = { action: "patch", name: release.name, old_string: "1. Bump package.json." };
+
+    const bad = await call(c, { ...patch, newString: "1. Bump both." });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toContain("needs new_string");
+    expect(bad.text).toContain("Unknown argument: newString.");
+    expect(await listPending(c.paths.skillState)).toHaveLength(0);
+
+    const del = await call(c, { ...patch, new_string: "" });
+    expect(del.isError).toBe(false);
+    const [waiting] = await listPending(c.paths.skillState);
+    expect(waiting?.after).not.toContain("Bump package.json");
+  });
+
   it("asks for a scope on create", async () => {
     const r = await call(await ctx(), { action: "create", ...release });
     expect(r.isError).toBe(true);

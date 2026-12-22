@@ -350,7 +350,11 @@ const TOOLS = [
           type: "string",
           description: "patch: the exact text to replace, unique in the file.",
         },
-        new_string: { type: "string", description: "patch: the replacement; empty deletes it." },
+        new_string: {
+          type: "string",
+          description:
+            "patch: the replacement. Always send it; an empty string deletes old_string.",
+        },
         reason: {
           type: "string",
           description:
@@ -465,7 +469,7 @@ const TOOLS = [
     name: "find_symbol",
     annotations: READ_ONLY,
     description:
-      "Find existing symbols by name BEFORE writing a new one — reuse beats re-implementing. Returns exact-name definitions (signatures + graph_read targets) or, if none, similarly-named symbols. 'No symbol matching … — safe to create' means it's genuinely new.",
+      "Find existing symbols by name BEFORE writing a new one — reuse beats re-implementing. Returns exact-name definitions (signatures + graph_read targets) or, if none, similarly-named symbols. No match means none in the map: ignored folders, very large files and some languages are not in it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -505,7 +509,7 @@ const TOOLS = [
     name: "route_task",
     annotations: READ_ONLY,
     description:
-      "Ask Synthra which installed subagent/skill best fits a task, and which model to run it on. Scores the task against every installed agent and skill (plus the project's language fingerprint). Use BEFORE starting a multi-step implementation task: plan on the primary model, then delegate execution to the recommended agent on a cheaper model (sonnet ≈ 5× cheaper than opus).",
+      "Ask Synthra which installed subagent/skill best fits a task, and which model to run it on. Scores the task against every installed agent and skill (plus the project's language fingerprint). Use BEFORE starting a multi-step implementation task: plan on the primary model, then delegate execution to the recommended agent on a cheaper model, such as sonnet.",
     inputSchema: {
       type: "object",
       properties: {
@@ -927,7 +931,8 @@ const byFileLine = (a: SymbolNode, b: SymbolNode): number =>
 
 // find_symbol — reuse-first discovery. Exact name matches win; otherwise fall
 // back to substring/token-overlap so a near-name still surfaces an existing impl
-// to reuse instead of writing a duplicate. "No match" is the green light to create.
+// to reuse instead of writing a duplicate. "No match" speaks for the map only, so
+// the answer says what the map leaves out (v0.54; it used to say "safe to create").
 function findSymbol(args: Record<string, unknown> | undefined, ctx: ServerContext) {
   const name = typeof args?.name === "string" ? args.name.trim() : "";
   if (!name) return errorContent("find_symbol: 'name' (string) is required");
@@ -967,7 +972,7 @@ function findSymbol(args: Record<string, unknown> | undefined, ctx: ServerContex
 
   if (scored.length === 0) {
     return textContent(
-      `# find_symbol: "${name}"\n\nNo symbol matching "${name}" — safe to create.`,
+      `# find_symbol: "${name}"\n\nNo symbol matching "${name}" in Synthra's map. The map leaves out ignored folders, very large files and languages it can't read symbols from. If it could be in one of those, search there once; if not, create it.`,
     );
   }
   const shown = scored.slice(0, FIND_MAX);
@@ -1736,13 +1741,23 @@ async function skillManage(args: Record<string, unknown> | undefined, ctx: Serve
   }
 
   if (action === "patch") {
+    // A missing or misspelled new_string used to count as "", which made a
+    // change into a deletion (v0.54).
+    const newString = str("new_string");
+    if (newString === undefined) {
+      const known = TOOLS.find((t) => t.name === "skill_manage")?.inputSchema.properties ?? {};
+      const odd = Object.keys(args ?? {}).filter((k) => !Object.hasOwn(known, k));
+      return errorContent(
+        `skill_manage: patch needs new_string, the text that replaces old_string. To delete old_string, send new_string as an empty string.${odd.length ? ` Unknown argument: ${odd.slice(0, 5).join(", ").slice(0, 200)}.` : ""} Nothing changed.`,
+      );
+    }
     return counted(
       patchSkill(ctx.paths, {
         ...at,
         name,
         ...(filePath ? { file_path: filePath } : {}),
         old_string: str("old_string") ?? "",
-        new_string: str("new_string") ?? "",
+        new_string: newString,
         ...(reason ? { reason } : {}),
       }),
       filePath ? "Support file patched" : "Skill patched",

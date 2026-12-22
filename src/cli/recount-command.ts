@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-import { sumSubagentUsage } from "../server/routes/subagent-usage.js";
+import { subagentFiles, sumSubagentUsage } from "../server/routes/subagent-usage.js";
 import { updateJsonFile, writeTextAtomic } from "../shared/json-store.js";
 import { type SynthraPaths, resolvePaths, sameRoot } from "../shared/paths.js";
 import { estimateCostUsd } from "../shared/pricing.js";
@@ -64,7 +64,6 @@ export interface RecountPlan {
   marks: { file: string; offset: number; last?: string }[];
 }
 
-const AGENT_FILE = /^agent-[A-Za-z0-9_-]{1,128}\.jsonl$/;
 const fold = (s: string) => (process.platform === "linux" ? s : s.toLowerCase());
 
 /** Claude Code's folder for a project's transcripts: every character of the
@@ -242,13 +241,10 @@ export async function planRecount(
       entries.push(...got.entries);
       offsets.push({ file, lines: got.lines });
 
-      // The session's subagents, each in a file of its own.
+      // The session's subagents and its workflows' agents, each in a file of
+      // its own.
       const subDir = join(dir, basename(file, ".jsonl"), "subagents");
-      const subs = (await readdir(subDir).catch(() => [] as string[]))
-        .filter((n) => AGENT_FILE.test(n))
-        .sort();
-      for (const name of subs) {
-        const subFile = join(subDir, name);
+      for (const { file: subFile, agent } of await subagentFiles(subDir)) {
         const buf = await readFile(subFile).catch(() => null);
         if (!buf) continue;
         const end = buf.lastIndexOf(0x0a) + 1;
@@ -258,7 +254,6 @@ export async function planRecount(
           (s) => s.mtime.toISOString(),
           () => new Date().toISOString(),
         );
-        const agent = name.slice("agent-".length, -".jsonl".length);
         for (const u of sumSubagentUsage(buf.subarray(0, end).toString("utf8"), agent, counted)) {
           entries.push({
             ...u,

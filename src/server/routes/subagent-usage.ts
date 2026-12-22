@@ -13,18 +13,44 @@
 // Claude Code writes one reply on several lines, one per content block, each
 // with the same message id and the same usage. Each id counts once (v0.50);
 // before, a reply was counted once per line, 2.4 times too much on real files.
+//
+// A workflow's agents have a folder per run, one level down:
+// `subagents/workflows/<run id>/agent-<id>.jsonl`. They count too (v0.54);
+// before, a workflow's whole cost was missing.
 
+import { existsSync } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { readJsonFile, updateJsonFile } from "../../shared/json-store.js";
 import type { ServerContext } from "../context.js";
 
-/** Files kept in the offsets record; older ones drop off. */
+/** Above this many files, the offsets record drops the ones that are gone from
+ *  disk. A file that still exists keeps its offset: without it, the next Stop
+ *  would count the whole file a second time. */
 const KEEP_FILES = 500;
 /** The most of one subagent file a single Stop reads. */
 const MAX_READ_BYTES = 32 * 1024 * 1024;
 const AGENT_FILE = /^agent-[A-Za-z0-9_-]{1,128}\.jsonl$/;
+
+/** Every subagent transcript of one session, given its `subagents` folder: the
+ *  session's own agents, then those of each workflow run. */
+export async function subagentFiles(dir: string): Promise<{ file: string; agent: string }[]> {
+  const list = (d: string) => readdir(d, { withFileTypes: true }).catch(() => []);
+  const agentsIn = async (d: string) =>
+    (await list(d))
+      .filter((e) => e.isFile() && AGENT_FILE.test(e.name))
+      .map((e) => e.name)
+      .sort()
+      .map((n) => ({ file: join(d, n), agent: n.slice("agent-".length, -".jsonl".length) }));
+  const runs = (await list(join(dir, "workflows")))
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name)
+    .sort();
+  const out = await agentsIn(dir);
+  for (const run of runs) out.push(...(await agentsIn(join(dir, "workflows", run))));
+  return out;
+}
 
 interface Mark {
   offset: number;
@@ -44,6 +70,10 @@ export interface SubagentUsage {
   cache_read_input_tokens: number;
   cache_creation_1h_input_tokens: number;
 }
+
+/** Usage to log, with the time its file was last written: a file first seen long
+ *  after its agent ran must not count as today's cost. */
+export type LoggedUsage = SubagentUsage & { at: string };
 
 /** The usage in one stretch of a subagent file, per model, each reply counted
  *  once. `seen` holds the reply ids already counted and gets the new ones.
@@ -117,36 +147,28 @@ async function readNew(file: string, offset: number): Promise<{ text: string; en
 export async function newSubagentUsage(
   ctx: ServerContext,
   transcriptPath: unknown,
-): Promise<SubagentUsage[]> {
+): Promise<LoggedUsage[]> {
   if (typeof transcriptPath !== "string" || !isAbsolute(transcriptPath)) return [];
   if (!transcriptPath.endsWith(".jsonl")) return [];
   const dir = join(dirname(transcriptPath), basename(transcriptPath, ".jsonl"), "subagents");
-  let names: string[];
-  try {
-    names = (await readdir(dir)).filter((n) => AGENT_FILE.test(n)).sort();
-  } catch {
-    return [];
-  }
-  if (names.length === 0) return [];
+  const files = await subagentFiles(dir);
+  if (files.length === 0) return [];
   const marksFile = join(ctx.paths.graphDir, "subagent_offsets.json");
   const read = await readJsonFile<Marks>(marksFile);
   const marks: Marks = read.status === "ok" && read.data ? read.data : {};
-  const out: SubagentUsage[] = [];
+  const out: LoggedUsage[] = [];
   const claims: Record<string, { from: number; to: number; last?: string }> = {};
-  for (const name of names) {
-    const file = join(dir, name);
+  for (const { file, agent } of files) {
     const from = marks[file]?.offset ?? 0;
-    const size = await stat(file).then(
-      (s) => s.size,
-      () => -1,
-    );
-    if (size < 0 || size === from) continue;
+    const st = await stat(file).catch(() => null);
+    if (!st || st.size === from) continue;
     const got = await readNew(file, from).catch(() => null);
     if (!got || got.end === from) continue;
     // The reply the last stretch ended on may go on in this one.
     const prev = marks[file]?.last;
     const seen = new Set<string>(prev ? [prev] : []);
-    out.push(...sumSubagentUsage(got.text, name.slice("agent-".length, -".jsonl".length), seen));
+    const at = st.mtime.toISOString();
+    for (const u of sumSubagentUsage(got.text, agent, seen)) out.push({ ...u, at });
     const last = [...seen].pop();
     claims[file] = { from, to: got.end, ...(last ? { last } : {}) };
   }
@@ -164,10 +186,9 @@ export async function newSubagentUsage(
       for (const [file, c] of Object.entries(claims)) {
         next[file] = { offset: c.to, at: now, ...(c.last ? { last: c.last } : {}) };
       }
-      const files = Object.keys(next).sort((a, b) =>
-        (next[b]?.at ?? "").localeCompare(next[a]?.at ?? ""),
-      );
-      for (const f of files.slice(KEEP_FILES)) delete next[f];
+      if (Object.keys(next).length > KEEP_FILES) {
+        for (const f of Object.keys(next)) if (!existsSync(f)) delete next[f];
+      }
       return next;
     },
   ).catch(() => null);

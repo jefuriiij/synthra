@@ -7,6 +7,28 @@ For older versions, see [GitHub Releases](https://github.com/jefuriiij/synthra/r
 
 ---
 
+## [0.54.0] (2026-12-23)
+
+### Fixed
+
+- **The cost of workflows now counts.** Claude Code keeps a workflow's
+  agents one folder deeper than other subagents, and Synthra didn't look
+  there, so a workflow cost nothing on the dashboard. New ones count by
+  themselves. For the ones already on disk, run `syn recount`.
+- **Subagent work is dated when it ran**, not when Synthra first read it,
+  and a session with more than 500 subagents is no longer counted twice.
+- **"5x cheaper" is gone.** Synthra told Claude that Sonnet costs a fifth
+  of Opus. With Opus 5.6 and Sonnet 5.6 it is half, so the CLAUDE.md block
+  and the routing hints no longer name a number. The block updates on the
+  next `syn .`.
+- **A skill change with no replacement text is refused.** If Claude left
+  out or misspelled `new_string`, the change became a deletion that waited
+  for your OK. Now Claude is told what is missing.
+- **`find_symbol` no longer says "safe to create".** It only knows the
+  files in Synthra's map, so it now says what the map leaves out.
+
+---
+
 ## [0.53.0] (2026-12-07)
 
 ### Added

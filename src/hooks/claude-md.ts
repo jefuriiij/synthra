@@ -15,7 +15,7 @@ import { basename, dirname, join } from "node:path";
 
 import { writeTarget } from "./agents-md.js";
 
-export const POLICY_VERSION = 12;
+export const POLICY_VERSION = 13;
 export const POLICY_BEGIN = `<!-- synthra-policy v${POLICY_VERSION} BEGIN -->`;
 export const POLICY_END = `<!-- synthra-policy v${POLICY_VERSION} END -->`;
 
@@ -81,12 +81,12 @@ export function policyBlock({ importAgents = true }: PolicyOptions = {}): string
     "  subsequent turns weight your changes and avoid stale snapshots.",
     "- **`find_symbol(name)`** — **reuse-first**: before writing a new helper,",
     "  util, or function, call this to check whether one already exists. If it",
-    "  returns matches, reuse or extend them instead of re-implementing; only",
-    '  "no match — safe to create" means it is genuinely new.',
+    "  returns matches, reuse or extend them instead of re-implementing. No",
+    "  match means none in Synthra's map, which leaves out some files.",
     "- **`route_task(task)`** — **delegate-first**: before starting a multi-step",
     "  implementation task, ask which installed subagent/skill fits it. Plan on",
     "  the primary model, then hand execution to the recommended subagent on a",
-    "  cheaper model (sonnet ≈ 5× cheaper than opus). Synthra may also inject a",
+    "  cheaper model, such as sonnet. Synthra may also inject a",
     "  `[Synthra route]` hint on your prompt — treat it the same way.",
     "",
     "### When to call `graph_continue` — and when to skip",

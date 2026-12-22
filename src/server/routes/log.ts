@@ -79,12 +79,12 @@ export async function handleLog(entry: LogEntry, ctx: ServerContext): Promise<Lo
   const subs = await newSubagentUsage(ctx, transcript_path).catch(() => []);
   if (subs.length > 0) {
     const lines = subs
-      .map((u) =>
+      .map(({ at, ...u }) =>
         JSON.stringify({
           ...u,
           description: "synthra-subagent",
           project: entry.project,
-          written_at,
+          written_at: at,
         }),
       )
       .map((l) => `${l}\n`)

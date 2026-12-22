@@ -275,7 +275,7 @@ Each prompt is scored against every installed agent and skill, your project's la
 your-project/
 ├── .gitignore                   # adds .synthra-graph/ and .mcp.json (with comments)
 ├── .mcp.json                    # the 'synthra' MCP entry, so the IDE sees it (gitignored by default)
-├── CLAUDE.md                    # a block between <!-- synthra-policy v11 BEGIN/END --> markers; it imports AGENTS.md
+├── CLAUDE.md                    # a block between <!-- synthra-policy v13 BEGIN/END --> markers; it imports AGENTS.md
 ├── AGENTS.md                    # the project's rules (a starter in a new project), then a block between <!-- synthra-agents v1 BEGIN/END -->
 ├── .claude/
 │   ├── settings.local.json      # the 5 hooks

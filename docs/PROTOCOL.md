@@ -93,7 +93,7 @@ Exposed over MCP-HTTP (`POST /mcp`, JSON-RPC 2.0). 16 tools total (verified agai
 | `count_tokens` | `{ text: string }` | `{ tokens: number }` — char/4 estimate. |
 | `blast_radius` | `{ target: string, depth?: number }` | A bare-file `target` returns all files that transitively depend on it; a `file::symbol` target returns the exact caller *symbols* (name → file:line) — the rename-safety view. |
 | `dead_code` | `{ limit?: number }` | File-level unreferenced-file candidates (entry points excluded heuristically). |
-| `find_symbol` | `{ name: string }` | Existing symbols by name — reuse-first check before writing a new one; falls back to near-name matches. |
+| `find_symbol` | `{ name: string }` | Existing symbols by name — reuse-first check before writing a new one; falls back to near-name matches. No match speaks for the map only, and the answer says what the map leaves out (0.54+). |
 | `duplicate_symbols` | `{ limit?: number }` | Symbol names (functions/classes/types; methods excluded) defined in ≥2 files — consolidation candidates. |
 | `call_path` | `{ from: string, to: string, depth?: number }` | Shortest call chain between two symbols through the `calls` graph. |
 | `route_task` | `{ task: string }` | Which installed subagent/skill fits a task, and on which model — the Dispatcher's on-demand form; shares its scorer with `POST /route`. |
@@ -149,7 +149,7 @@ The hook reads `$hookInput.transcript_path`, parses recent assistant turns out o
 
 Uses an offset file (`<transcript>.stopoffset`) to avoid double-counting on resume.
 
-**Subagents (0.46+).** The payload also carries `transcript_path` (never stored). The server then reads the session's subagent transcripts, `<transcript dir>/<session id>/subagents/agent-<id>.jsonl`, from a byte offset kept per file in `.synthra-graph/subagent_offsets.json` (newest 500 files), and appends one token entry per file and model with `subagent: "<id>"` and `description: "synthra-subagent"`. The dashboard counts those as cost, never as replies. Before Claude Code 2.1.307, streamed subagent replies recorded placeholder usage, so older numbers can be off. `stop.sh` parses lines one by one (`jq -cR 'fromjson? // empty'`), so a line that isn't JSON is skipped instead of losing the turn.
+**Subagents (0.46+).** The payload also carries `transcript_path` (never stored). The server then reads the session's subagent transcripts, `<transcript dir>/<session id>/subagents/agent-<id>.jsonl`, and since 0.54 those of its workflows, `subagents/workflows/<run id>/agent-<id>.jsonl`, from a byte offset kept per file in `.synthra-graph/subagent_offsets.json` (above 500 files, the ones gone from disk drop out), and appends one token entry per file and model with `subagent: "<id>"`, `description: "synthra-subagent"` and, since 0.54, the file's last write as `written_at`. The dashboard counts those as cost, never as replies. Before Claude Code 2.1.307, streamed subagent replies recorded placeholder usage, so older numbers can be off. `stop.sh` parses lines one by one (`jq -cR 'fromjson? // empty'`), so a line that isn't JSON is skipped instead of losing the turn.
 
 After `/log` and `/context-update`, the hook POSTs `{ "stop_hook_active": <bool>, "tool_calls": <n> }` to `/nudge` (v0.33) — `tool_calls` counts the `tool_use` blocks since the last Stop, for the skill nudge. When the answer has a `reason`, the hook prints `{"decision":"block","reason":"…"}` and exits 0 — Claude Code then keeps Claude for one more step and hands it the reason.
 

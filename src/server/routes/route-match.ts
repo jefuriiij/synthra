@@ -16,7 +16,7 @@ export interface RoutedAgent {
   score: number;
   reason: string;
   /** The agent's own model when its definition pins one; else "sonnet" for
-   *  standard tasks (5× cheaper than Opus) or "opus" when the task scored
+   *  standard tasks (cheaper than Opus) or "opus" when the task scored
    *  complex — plan big, execute cheap, escalate hard. */
   model: string;
 }
@@ -454,7 +454,7 @@ export function renderHint(match: RouteMatch): string {
   const skill = match.skills[0] ? ` + skill '${match.skills[0].name}'` : "";
   return (
     `[Synthra route] This task fits agent '${a.name}' (model: ${a.model})${skill}. ` +
-    `Plan here first, then delegate execution to it - execution on cheaper models cuts cost ~5x.`
+    `Plan here first, then delegate execution to it - a cheaper model costs less for the same steps.`
   );
 }
 
@@ -464,7 +464,7 @@ export function renderRouteReport(task: string, match: RouteMatch): string {
   const policy =
     match.difficulty === "complex"
       ? "_Model policy: this task scored COMPLEX — plan and execute on your primary model (opus/fable); delegate only mechanical subtasks to cheaper models._"
-      : "_Model policy: standard task — plan on the primary model, delegate execution to a subagent on a cheaper model (sonnet ≈ 5× cheaper than opus)._";
+      : "_Model policy: standard task — plan on the primary model, delegate execution to a subagent on a cheaper model, such as sonnet._";
   if (match.agents.length === 0 && match.skills.length === 0) {
     lines.push(
       "No strong match in the installed Arsenal — proceed yourself (browse the dashboard's Arsenal tab to see what's available).",
