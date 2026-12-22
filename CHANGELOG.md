@@ -7,6 +7,19 @@ For older versions, see [GitHub Releases](https://github.com/jefuriiij/synthra/r
 
 ---
 
+## [0.54.1] (2026-12-23)
+
+### Fixed
+
+- **`syn recount` keeps the cost of deleted chats.** Claude Code deletes
+  old transcripts. The recount replaced every entry after the oldest
+  transcript still on disk, so chats deleted since then lost their cost.
+  Now it replaces only the entries a transcript on disk adds up to, and
+  shows how much comes from deleted chats. Ran it before? Your old log is
+  in `.synthra-graph/token_log.jsonl.before-recount-<time>`.
+
+---
+
 ## [0.54.0] (2026-12-23)
 
 ### Fixed

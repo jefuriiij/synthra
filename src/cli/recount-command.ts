@@ -9,10 +9,14 @@
 //
 // What it does: reads every transcript of the project, counts each reply once
 // (also across files: a fork or a resume copies earlier lines), and replaces
-// the Claude entries in token_log.jsonl from the first transcript line on.
-// Older entries and Codex entries stay as they are. The old log is kept
-// beside it as a backup, and the Stop hook's offsets move to the end of each
-// transcript so nothing is logged a second time.
+// the log entries those transcripts explain. An entry is the exact sum of a
+// stretch of one transcript, so an entry no transcript on disk adds up to
+// comes from a chat Claude Code has deleted. It stays: it is all that is left
+// of that cost (v0.54.1; before, everything after the oldest transcript's
+// first line was replaced, and the cost of deleted chats was lost). Codex
+// entries stay too. The old log is kept beside it as a backup, and the Stop
+// hook's offsets move to the end of each transcript so nothing is logged a
+// second time.
 
 import { createReadStream } from "node:fs";
 import { copyFile, open, readFile, readdir, stat, writeFile } from "node:fs/promises";
@@ -49,13 +53,15 @@ export interface RecountPlan {
   transcripts: number;
   /** Replies counted (main sessions and subagents). */
   replies: number;
-  /** The first transcript line with usage: entries from here on are replaced. */
+  /** The end of the first turn the transcripts hold. */
   since: string | null;
   /** The rebuilt entries, oldest first. */
   entries: LogLine[];
-  /** Cost of the entries the log holds now, from `since` on (Codex left out). */
+  /** Cost of the log from `since` on, now and after (Codex left out). */
   costBefore: number;
   costAfter: number;
+  /** The part of both that stays as logged: its transcripts are gone. */
+  costGone: number;
   /** The whole new log. */
   nextLog: LogLine[];
   /** Per transcript: how many full lines it has now. */
@@ -76,6 +82,15 @@ export async function transcriptDirs(root: string, home: string = homedir()): Pr
 }
 
 const num = (v: unknown) => (typeof v === "number" && v > 0 ? v : 0);
+const tokensOf = (u: object): Tokens => {
+  const v = u as Record<string, unknown>;
+  return [
+    num(v.input_tokens),
+    num(v.output_tokens),
+    num(v.cache_creation_input_tokens),
+    num(v.cache_read_input_tokens),
+  ];
+};
 const timeOf = (e: LogLine) => Date.parse(e.ts ?? e.written_at ?? "");
 
 interface Line {
@@ -98,6 +113,50 @@ function isPrompt(e: Line): boolean {
   const c = e.message?.content;
   if (typeof c === "string") return true;
   return Array.isArray(c) && c.some((b) => (b as { type?: string })?.type === "text");
+}
+
+type Tokens = [input: number, output: number, cacheWrite: number, cacheRead: number];
+
+/** Running token totals of one transcript, one step per line with usage. */
+class Totals {
+  private readonly times: number[] = [Number.NEGATIVE_INFINITY];
+  private readonly sums: Tokens[] = [[0, 0, 0, 0]];
+  /** Output total -> the steps that have it. */
+  private readonly byOutput = new Map<number, number[]>([[0, [0]]]);
+
+  add(time: number, t: Tokens): void {
+    const p = this.sums[this.sums.length - 1] as Tokens;
+    const sum: Tokens = [p[0] + t[0], p[1] + t[1], p[2] + t[2], p[3] + t[3]];
+    const prev = this.times[this.times.length - 1] as number;
+    // Never backwards, so the search below holds.
+    this.times.push(Number.isFinite(time) ? Math.max(prev, time) : prev);
+    this.sums.push(sum);
+    const at = this.byOutput.get(sum[1]);
+    if (at) at.push(this.sums.length - 1);
+    else this.byOutput.set(sum[1], [this.sums.length - 1]);
+  }
+
+  /** Whether some stretch that ends at `time` adds up to exactly `want`. The
+   *  hook logs a moment after the last line, and a line or more can come in
+   *  meanwhile, so the ends just before it count too. */
+  explains(want: Tokens, time: number): boolean {
+    let lo = 0;
+    let hi = this.times.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if ((this.times[mid] as number) <= time + 2000) lo = mid;
+      else hi = mid - 1;
+    }
+    for (let end = lo; end > 0 && end > lo - 200; end--) {
+      const e = this.sums[end] as Tokens;
+      for (const start of this.byOutput.get(e[1] - want[1]) ?? []) {
+        if (start >= end) break;
+        const b = this.sums[start] as Tokens;
+        if (want.every((w, k) => (e[k] as number) - (b[k] as number) === w)) return true;
+      }
+    }
+    return false;
+  }
 }
 
 /** Whether the file ends with a newline (its last line is complete). */
@@ -124,9 +183,14 @@ async function readTranscript(
   file: string,
   root: string,
   counted: Set<string>,
-): Promise<{ entries: LogLine[]; replies: number; lines: number } | null> {
+): Promise<{ entries: LogLine[]; replies: number; lines: number; totals: Totals[] } | null> {
   const entries: LogLine[] = [];
   const mine = new Set<string>();
+  // What the Stop hook can have logged from this file: every line (before
+  // v0.50) or each reply once, copied lines included.
+  const everyLine = new Totals();
+  const eachReply = new Totals();
+  const inFile = new Set<string>();
   const blank = (): LogLine & { reads: number } => ({
     input_tokens: 0,
     output_tokens: 0,
@@ -173,6 +237,13 @@ async function readTranscript(
     const m = e.message;
     if (!m || typeof m !== "object") continue;
     const id = typeof m.id === "string" ? m.id : "";
+    if (m.usage && typeof m.usage === "object") {
+      const time = Date.parse(e.timestamp ?? "");
+      const tokens = tokensOf(m.usage);
+      everyLine.add(time, tokens);
+      if (!id || !inFile.has(id)) eachReply.add(time, tokens);
+      if (id) inFile.add(id);
+    }
     // Counted from another file: a fork or a resume copied this line.
     if (id && counted.has(id)) continue;
     if (Array.isArray(m.content)) {
@@ -202,7 +273,7 @@ async function readTranscript(
   for (const id of mine) counted.add(id);
   // A last line with no newline yet is one Claude Code is still writing.
   const full = (await endsWithNewline(file)) ? lines : Math.max(0, lines - 1);
-  return { entries, replies: mine.size, lines: full };
+  return { entries, replies: mine.size, lines: full, totals: [everyLine, eachReply] };
 }
 
 /** Work out the recount for a project. Reads only; changes nothing. */
@@ -215,6 +286,8 @@ export async function planRecount(
   const entries: LogLine[] = [];
   const offsets: RecountPlan["offsets"] = [];
   const marks: RecountPlan["marks"] = [];
+  const totals: Totals[] = [];
+  const agents = new Set<string>();
   let transcripts = 0;
   let replies = 0;
 
@@ -240,6 +313,7 @@ export async function planRecount(
       replies += got.replies;
       entries.push(...got.entries);
       offsets.push({ file, lines: got.lines });
+      totals.push(...got.totals);
 
       // The session's subagents and its workflows' agents, each in a file of
       // its own.
@@ -249,6 +323,7 @@ export async function planRecount(
         if (!buf) continue;
         const end = buf.lastIndexOf(0x0a) + 1;
         if (end === 0) continue;
+        agents.add(agent);
         const before = counted.size;
         const at = await stat(subFile).then(
           (s) => s.mtime.toISOString(),
@@ -283,14 +358,21 @@ export async function planRecount(
       // a torn line: dropped, as the dashboard drops it
     }
   }
-  // Replaced: Claude's entries from the first transcript line on. Kept: what
-  // is older (no transcript left to count from), and what Codex logged.
-  const replaced = (e: LogLine) => {
-    if (since === null || e.agent === "codex") return false;
+  // Replaced: what a transcript on disk explains. Kept: what Codex logged, and
+  // the chats Claude Code has deleted.
+  const replaced: LogLine[] = [];
+  const kept: LogLine[] = [];
+  for (const e of old) {
     const t = timeOf(e);
-    return Number.isFinite(t) && t >= sinceMs;
-  };
-  const kept = old.filter((e) => !replaced(e));
+    const ours =
+      since !== null &&
+      e.agent !== "codex" &&
+      (e.subagent
+        ? agents.has(e.subagent)
+        : Number.isFinite(t) && totals.some((x) => x.explains(tokensOf(e), t)));
+    (ours ? replaced : kept).push(e);
+  }
+  const gone = kept.filter((e) => e.agent !== "codex" && timeOf(e) >= sinceMs);
   const cost = (list: LogLine[]) =>
     list.reduce((sum, e) => sum + estimateCostUsd({ ...e, model: e.model ?? "" }), 0);
   const nextLog = [...kept, ...entries]
@@ -303,8 +385,9 @@ export async function planRecount(
     replies,
     since,
     entries,
-    costBefore: cost(old.filter(replaced)),
-    costAfter: cost(entries),
+    costBefore: cost(replaced) + cost(gone),
+    costAfter: cost(entries) + cost(gone),
+    costGone: cost(gone),
     nextLog,
     offsets,
     marks,
@@ -370,9 +453,12 @@ export async function recountCommand(rawPath: string, opts: { yes?: boolean } = 
   console.log(`  From:                    ${plan.since.slice(0, 10)}`);
   console.log(`  In the log now:          ${usd(plan.costBefore)}`);
   console.log(`  After the recount:       ${usd(plan.costAfter)}`);
+  if (plan.costGone > 0) {
+    console.log(`  Of that, deleted chats:  ${usd(plan.costGone)} (stays as logged)`);
+  }
   console.log("");
   console.log(
-    "Entries older than that date stay as they are (their transcripts are gone). The old log is kept as a backup.",
+    "Claude Code deletes old transcripts. What was logged from those chats stays as it is, and can be two to three times too high if it is from before Synthra 0.50. The old log is kept as a backup.",
   );
   if (!opts.yes) {
     if (!process.stdin.isTTY) {

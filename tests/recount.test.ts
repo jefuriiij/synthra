@@ -199,6 +199,55 @@ describe("syn recount", () => {
     expect(again.costBefore).toBeCloseTo(again.costAfter, 6);
   });
 
+  it("keeps what was logged from chats Claude Code has deleted", async () => {
+    const { home, root, dir, paths } = await setup();
+    // One old chat is still on disk, with a turn before and after the others.
+    await put(join(dir, "s1.jsonl"), [
+      prompt("2026-11-01T10:00:00.000Z", root),
+      ...reply("msg_a", "2026-11-01T10:00:05.000Z", [text, read]),
+      ...reply("msg_b", "2026-11-01T10:00:09.000Z", [text], usage(11, 21)),
+      prompt("2026-11-20T10:00:00.000Z", root),
+      ...reply("msg_c", "2026-11-20T10:00:05.000Z", [text, read], usage(12, 22)),
+    ]);
+    await put(
+      join(dir, "s1", "subagents", "agent-k9.jsonl"),
+      reply("msg_s", "2026-11-01T10:00:07.000Z", [text], usage(3, 4)),
+    );
+    const entry = (at: string, input: number, output: number, cache: number, extra = {}) => ({
+      input_tokens: input,
+      output_tokens: output,
+      cache_read_input_tokens: cache,
+      model: "claude-opus-5-5",
+      written_at: at,
+      ...extra,
+    });
+    const log = [
+      // On disk: every line counted (before 0.50), then each reply once.
+      entry("2026-11-01T10:00:10.000Z", 31, 61, 3000),
+      entry("2026-11-20T10:00:06.000Z", 12, 22, 1000),
+      entry("2026-11-01T10:00:10.000Z", 3, 4, 1000, { subagent: "k9" }),
+      // Gone: another chat later, one at the same minute, and its subagent.
+      entry("2026-11-10T09:00:00.000Z", 500, 600, 7000),
+      entry("2026-11-20T10:00:07.000Z", 13, 22, 1000),
+      entry("2026-11-10T09:00:00.000Z", 8, 9, 1000, { subagent: "zz" }),
+    ];
+    await writeFile(paths.tokenLog, log.map((e) => `${JSON.stringify(e)}\n`).join(""), "utf8");
+
+    const plan = await planRecount(paths, { home });
+    const kept = plan.nextLog.filter((e) => !e.recount);
+    expect(kept.map((e) => e.input_tokens).sort((a, b) => a - b)).toEqual([8, 13, 500]);
+    expect(plan.nextLog).toHaveLength(3 + 3); // two turns, one subagent
+    const gone = [log[3], log[4], log[5]].reduce((s, e) => s + estimateCostUsd(e as never), 0);
+    expect(plan.costGone).toBeCloseTo(gone, 6);
+
+    // A second run finds its own entries again and changes nothing.
+    await applyRecount(paths, plan, new Date("2026-11-21T08:00:00.000Z"));
+    const again = await planRecount(paths, { home });
+    expect(again.nextLog).toHaveLength(6);
+    expect(again.costBefore).toBeCloseTo(again.costAfter, 6);
+    expect(again.costGone).toBeCloseTo(gone, 6);
+  });
+
   it("leaves a line Claude Code is still writing for the Stop hook", async () => {
     const { home, root, dir, paths } = await setup();
     await put(
