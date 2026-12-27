@@ -21,6 +21,7 @@
 // no safety.
 
 import {
+  chmod,
   lstat,
   mkdir,
   readFile,
@@ -166,7 +167,17 @@ async function writeAtomic(
 ): Promise<boolean> {
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${++tmpSeq}.tmp`;
-  await writeFile(tmp, text, "utf8");
+  // Keep who may read the file: a .mcp.json or a settings file can hold a token,
+  // and a new file is readable by every user of a shared Mac or Linux machine.
+  const mode =
+    process.platform === "win32"
+      ? undefined
+      : await stat(path).then(
+          (st) => st.mode & 0o777,
+          () => undefined,
+        );
+  await writeFile(tmp, text, { encoding: "utf8", ...(mode === undefined ? {} : { mode }) });
+  if (mode !== undefined) await chmod(tmp, mode).catch(() => undefined); // the umask
 
   if (verify && !(await verify())) {
     // Aborted before touching the target — don't leave our temp behind.

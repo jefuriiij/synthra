@@ -76,7 +76,7 @@ describe("registerMcp", () => {
 
   it("writes through a link, so a shared file stays shared", async (ctx) => {
     const dir = await project();
-    const shared = join(await project(), "shared.json");
+    const shared = join(dir, "shared.json");
     await writeFile(shared, "{}");
     try {
       await symlink(shared, file(dir), "file");
@@ -86,6 +86,28 @@ describe("registerMcp", () => {
     await registerMcp(dir, 47085, false);
     expect((await lstat(file(dir))).isSymbolicLink()).toBe(true);
     expect(JSON.parse(await readFile(shared, "utf8")).mcpServers.synthra).toBeDefined();
+  });
+
+  it("does not follow a link out of the project", async (ctx) => {
+    const dir = await project();
+    const outside = join(await project(), "private.json");
+    await writeFile(outside, '{"mine":1}');
+    try {
+      await symlink(outside, file(dir), "file");
+    } catch {
+      ctx.skip();
+    }
+    expect(await registerMcp(dir, 47085, false)).toBe(false);
+    await unregisterMcp(dir);
+    expect(await readFile(outside, "utf8")).toBe('{"mine":1}');
+    expect((await lstat(file(dir))).isSymbolicLink()).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("keeps a private file private", async () => {
+    const dir = await project();
+    await writeFile(file(dir), "{}", { mode: 0o600 });
+    await registerMcp(dir, 47085, false);
+    expect((await stat(file(dir))).mode & 0o777).toBe(0o600);
   });
 
   it("reports a file it can't read instead of replacing it", async () => {

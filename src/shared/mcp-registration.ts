@@ -14,8 +14,8 @@
 // refuses (`isForProject`).
 
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative } from "node:path";
 
 import { updateTextFile, writeTarget } from "./json-store.js";
 import { log } from "./logger.js";
@@ -29,6 +29,17 @@ interface McpJson {
 }
 
 const mcpFile = (root: string) => join(root, ".mcp.json");
+
+/** The file to write: .mcp.json, or what it links to inside this project. null
+ *  when it links outside. A cloned repo can ship such a link, and following it
+ *  would write our entry into another file of the user's. */
+export async function mcpWriteTarget(root: string): Promise<string | null> {
+  const file = mcpFile(root);
+  const target = await writeTarget(file);
+  if (target === file) return file;
+  const inside = relative(await realpath(root), target);
+  return inside.startsWith("..") || isAbsolute(inside) ? null : target;
+}
 
 /** A short, stable id for a project folder. Not a secret. */
 export function projectKey(root: string): string {
@@ -72,7 +83,14 @@ export async function registerMcp(
   const entry = { type: "http", url: mcpUrl(port, root), ...(alwaysLoad ? { alwaysLoad } : {}) };
   let readable = true;
   try {
-    await updateTextFile(await writeTarget(mcpFile(root)), (text) => {
+    const target = await mcpWriteTarget(root);
+    if (target === null) {
+      log.warn(
+        ".mcp.json links to a file outside this project, so Synthra left it alone. Claude can't see Synthra's tools until it is a file of its own.",
+      );
+      return false;
+    }
+    await updateTextFile(target, (text) => {
       const mcp = parse(text);
       readable = mcp !== null;
       if (!mcp) return null;
@@ -101,7 +119,9 @@ export async function registerMcp(
  */
 export async function unregisterMcp(root: string, ownPort?: number): Promise<void> {
   if (ownPort !== undefined && (await readRegisteredPort(root)) !== ownPort) return;
-  await updateTextFile(await writeTarget(mcpFile(root)), (text) => {
+  const target = await mcpWriteTarget(root);
+  if (target === null) return;
+  await updateTextFile(target, (text) => {
     const mcp = text === null ? null : parse(text);
     if (!mcp?.mcpServers || !(MCP_NAME in mcp.mcpServers)) return null;
     const { [MCP_NAME]: _ours, ...others } = mcp.mcpServers;

@@ -12,6 +12,7 @@
 import { readFile, readdir, rm, rmdir, stat, unlink } from "node:fs/promises";
 
 import { writeJsonAtomic, writeTarget, writeTextAtomic } from "../shared/json-store.js";
+import { mcpWriteTarget } from "../shared/mcp-registration.js";
 import { basename, join, resolve } from "node:path";
 
 import { AGENTS_TITLE, rulesSkeleton, stripAgentsBlock } from "../hooks/agents-md.js";
@@ -231,8 +232,11 @@ export async function removeSynthra(projectRootRaw: string): Promise<RemovalResu
   // the only thing in there.
   const mcpPath = join(projectRoot, ".mcp.json");
   const mcpRaw = await readIfExists(mcpPath);
+  const mcpTarget = await mcpWriteTarget(projectRoot);
   if (mcpRaw === null) {
     result.skipped.push(".mcp.json");
+  } else if (mcpTarget === null) {
+    result.skipped.push(".mcp.json (links outside this project, left untouched)");
   } else {
     try {
       const mcp = JSON.parse(mcpRaw.replace(/^\uFEFF/, "")) as {
@@ -247,7 +251,7 @@ export async function removeSynthra(projectRootRaw: string): Promise<RemovalResu
         await unlink(mcpPath);
         result.removed.push(".mcp.json (was synthra-only)");
       } else if (hadSynthra) {
-        await writeJsonAtomic(await writeTarget(mcpPath), mcp);
+        await writeJsonAtomic(mcpTarget, mcp);
         result.kept.push(".mcp.json (synthra entry removed)");
       } else {
         result.skipped.push(".mcp.json (no synthra entry)");

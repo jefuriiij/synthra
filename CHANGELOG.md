@@ -39,6 +39,12 @@ For older versions, see [GitHub Releases](https://github.com/jefuriiij/synthra/r
 - A start writes hook scripts and settings only when they differ.
 - The `claude` command is no longer needed to register Synthra.
 
+### Security
+
+- `.mcp.json` is never written through a link that leads out of the project.
+- On macOS and Linux, a file Synthra updates keeps its access rights, so a
+  `.mcp.json` or settings file only you can read stays that way.
+
 ---
 
 ## [0.54.1] (2026-12-23)
