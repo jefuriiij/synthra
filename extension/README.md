@@ -128,7 +128,7 @@ all out again.
 ## Something not working?
 
 - Click the Synthra item in the status bar. When it is yellow or red, it lists
-  what is wrong and offers **Repair**.
+  what is wrong, with **Repair** when Synthra can fix it.
 - **Synthra: Show log** shows what the engine says.
 - Still stuck? [Open an issue](https://github.com/jefuriiij/synthra/issues) and
   paste what **Synthra: Run doctor** prints.

@@ -12,10 +12,8 @@
 // with the rules starter (`rulesSkeleton`) that CLAUDE.md used to carry, and
 // CLAUDE.md imports this file, so Claude Code reads the same rules.
 
-import { lstat, realpath } from "node:fs/promises";
-
 import { loadConfig } from "../shared/config.js";
-import { updateTextFile } from "../shared/json-store.js";
+import { updateTextFile, writeTarget } from "../shared/json-store.js";
 import type { PatchResult } from "./claude-md.js";
 
 export const AGENTS_BLOCK_VERSION = 1;
@@ -75,22 +73,6 @@ export function agentsBlock(limits = loadConfig()): string {
     "are overwritten on every `syn .` run._",
     AGENTS_END,
   ].join("\n");
-}
-
-/**
- * The file to actually write. Repos often symlink CLAUDE.md and AGENTS.md to
- * one another; an atomic write (temp file + rename) on the link itself would
- * replace the link with a plain file and silently split them. Writing through
- * to the real file keeps the link — and the shared file gets both blocks,
- * which is harmless: each tool reads the part meant for it.
- */
-export async function writeTarget(path: string): Promise<string> {
-  try {
-    if ((await lstat(path)).isSymbolicLink()) return await realpath(path);
-  } catch {
-    // Missing, or a dangling link: write the path as given.
-  }
-  return path;
 }
 
 /**

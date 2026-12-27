@@ -48,5 +48,5 @@ export async function handleRepair(
       },
     };
   }
-  return { status: 200, body: { ok: true, scripts: result.scriptsWritten.length } };
+  return { status: 200, body: { ok: true, scripts: result.scripts.length } };
 }

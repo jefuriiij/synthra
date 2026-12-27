@@ -86,7 +86,14 @@ export async function scanProject(
 
   if (verbose) log.info(`scanning ${projectRoot}`);
 
-  const boot: BootstrapResult | null = opts.skipBootstrap ? null : await bootstrap(paths);
+  const boot: BootstrapResult | null = opts.skipBootstrap
+    ? null
+    : await bootstrap(paths).catch((err) => {
+        // A CLAUDE.md or .gitignore that can't be read is left alone. The map
+        // and the server still work without it.
+        log.warn(`project files not updated: ${(err as Error).message}`);
+        return null;
+      });
   if (verbose && boot) {
     if (boot.graphCreated) log.info("  created .synthra-graph/");
     if (boot.contextCreated) log.info("  created .synthra/");

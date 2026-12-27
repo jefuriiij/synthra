@@ -140,6 +140,25 @@ export function restartProblems(checks: DoctorCheck[]): DoctorCheck[] {
   return checks.filter((c) => c.status !== "ok" && c.fix === "restart");
 }
 
+/** Whether a Repair button can help. Before extension 0.43 every warning had
+ *  one, and for a warning about Claude itself it restarted Synthra, fixed
+ *  nothing, and cut open chats off from the tools. Synthra before 0.48 doesn't
+ *  say what a restart fixes, so there it stays. */
+export function canRepair(report: DoctorReport): boolean {
+  return restartProblems(report.checks).length > 0 || compareVersions(report.version, "0.48.0") < 0;
+}
+
+/** A light report has no environment checks: keep the ones from the last full
+ *  one, so a real `claude CLI` warning doesn't vanish between polls. */
+export function carryChecks(
+  checks: DoctorCheck[],
+  before: DoctorCheck[],
+  labels: ReadonlySet<string>,
+): DoctorCheck[] {
+  const seen = new Set(checks.map((c) => c.label));
+  return [...before.filter((c) => !seen.has(c.label) && labels.has(c.label)), ...checks];
+}
+
 /** After an automatic restart: which of the problems it was for are gone. */
 export function fixedBy(before: DoctorCheck[], after: DoctorCheck[]): DoctorCheck[] {
   const still = new Set(after.filter((c) => c.status !== "ok").map((c) => c.label));

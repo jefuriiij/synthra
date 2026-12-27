@@ -104,6 +104,12 @@ async function attack(command: string, args: (hook: string) => string[]) {
     await writeFile(join(proj, ".synthra-graph", "mcp_port"), String(spy.port));
     await run(command, args("prime"), proj, {});
     expect(spy.hits).toEqual(["GET /prime"]);
+
+    // The start hook says what kind of start it was (v0.55), letters only: the
+    // text comes from outside and goes into a URL.
+    await run(command, args("prime"), proj, { source: "startup" });
+    await run(command, args("prime"), proj, { source: "x&evil=1" });
+    expect(spy.hits.slice(1)).toEqual(["GET /prime?source=startup", "GET /prime"]);
   } finally {
     spy.close();
   }

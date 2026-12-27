@@ -24,8 +24,10 @@ import { installHooks } from "../hooks/installer.js";
 import { startServer, type ServerHandle } from "../server/http.js";
 import { loadConfig } from "../shared/config.js";
 import { log } from "../shared/logger.js";
+import { registerMcp, unregisterMcp } from "../shared/mcp-registration.js";
 import { resolvePaths } from "../shared/paths.js";
 import { recordProject } from "../shared/project-registry.js";
+import { settingValues } from "../shared/settings.js";
 import { backupCommand, restoreCommand } from "./backup-command.js";
 import { cleanup } from "./cleanup.js";
 import { codexCommand } from "./codex-command.js";
@@ -39,7 +41,7 @@ import { requireFolder } from "./require-folder.js";
 import { scanCommand, type ScanResult } from "./scan-command.js";
 import { promptForUpdateOrLog, runStartupChangelogCheck } from "./self-update.js";
 import { serveCommand } from "./serve-command.js";
-import { registerMcp, spawnClaude, unregisterMcp } from "./start-claude.js";
+import { spawnClaude } from "./start-claude.js";
 
 const VERSION = (pkgJson as { version: string }).version;
 
@@ -152,7 +154,20 @@ async function defaultFlow(rawPath: string, opts: DefaultOpts): Promise<void> {
     log.info(`Synthra is already running for this project on ${mcpHandle.url} — reusing it.`);
   }
 
-  // 3. Dashboard (optional — non-fatal if it fails)
+  // 3. Name the server in .mcp.json first, before anything that can be slow:
+  //    a Claude chat in the same window starts at the same time, and it only
+  //    ever connects to servers the file names. Also when we joined a running
+  //    server: the file can still name one that has stopped.
+  const mcpRegistered = await registerMcp(
+    projectRoot,
+    mcpHandle.port,
+    settingValues().mapToolsLoaded,
+  );
+  if (mcpRegistered && !mcpHandle.alreadyRunning) {
+    log.info(`registered in .mcp.json: synthra → ${mcpHandle.url}/mcp`);
+  }
+
+  // 4. Dashboard (optional — non-fatal if it fails)
   let dashboardHandle: DashboardServerHandle | null = null;
   try {
     dashboardHandle = await startDashboard(paths, cfg.dashboardPort);
@@ -160,13 +175,8 @@ async function defaultFlow(rawPath: string, opts: DefaultOpts): Promise<void> {
     log.warn(`dashboard failed to start on port ${cfg.dashboardPort}: ${(err as Error).message}`);
   }
 
-  // 4. Install hooks + register MCP so the IDE / external claude can see it.
-  //    When we attached to an existing server its registration already points
-  //    at the right port — re-registering would only churn .mcp.json.
+  // 5. The hook scripts and their registration.
   await installHooks(paths);
-  const mcpRegistered = mcpHandle.alreadyRunning
-    ? true
-    : await registerMcp(cfg.claudeBin, mcpHandle.port, projectRoot);
 
   let claudeExitCode = 0;
   try {
@@ -214,9 +224,11 @@ async function defaultFlow(rawPath: string, opts: DefaultOpts): Promise<void> {
     }
   } finally {
     // Only tear down the registration if it still points at OUR server — and
-    // never at all if we were merely attached to someone else's.
-    if (!mcpHandle.alreadyRunning) {
-      await unregisterMcp(cfg.claudeBin, projectRoot, mcpHandle.port).catch(() => undefined);
+    // never at all if we were merely attached to someone else's. Under the
+    // editor it stays (v0.55): the next window starts Synthra and Claude
+    // together, and Claude tries again by itself only for a server it knows.
+    if (!mcpHandle.alreadyRunning && !opts.managed) {
+      await unregisterMcp(projectRoot, mcpHandle.port).catch(() => undefined);
     }
     if (dashboardHandle) {
       await dashboardHandle

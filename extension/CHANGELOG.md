@@ -3,6 +3,18 @@
 What changed in the Synthra extension, newest first. For the full technical
 list, see the [Synthra changelog](https://github.com/jefuriiij/synthra/blob/main/CHANGELOG.md).
 
+## 0.43.0 (2026-12-27)
+
+These come with Synthra 0.55.0. The extension offers the update, or run
+`npm install -g @jefuriiij/synthra`.
+
+- **No more "needs repair" at each start.** Synthra fixes its own setup in
+  the background, with no restart and no popup. Open Claude chats keep the
+  tools.
+- **Repair shows only when it can help.** For a problem in Claude itself, the
+  message says what to do there. Before, the button restarted Synthra and
+  fixed nothing.
+
 ## 0.42.0 (2026-12-07)
 
 These come with Synthra 0.53.0. The extension offers the update, or run

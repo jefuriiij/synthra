@@ -9,7 +9,9 @@ import { join } from "node:path";
 import {
   WRITE_EVERY_MS,
   flushHeartbeat,
+  noteConnection,
   noteHook,
+  noteSession,
   readHeartbeat,
 } from "../src/server/heartbeat.js";
 
@@ -63,6 +65,31 @@ describe("heartbeat", () => {
     noteHook(f, "reply", "0.34.0", T0 + 1000);
     await flushHeartbeat(f);
     expect((await readHeartbeat(f))?.hooks.prompt).toBe(other);
+  });
+
+  it("keeps a new chat and its connection on disk at once, also mid-write", async () => {
+    const f = await file();
+    noteHook(f, "start", "0.55.0", T0);
+    noteSession(f, "0.55.0", T0); // while the first write runs
+    await flushHeartbeat(f);
+    expect((await readHeartbeat(f))?.session).toBe(new Date(T0).toISOString());
+
+    noteConnection(f, "0.55.0", T0 + 1000);
+    await flushHeartbeat(f);
+    expect((await readHeartbeat(f))?.connected).toBe(new Date(T0 + 1000).toISOString());
+
+    // More calls in the same chat wait for the window, like any beat.
+    noteConnection(f, "0.55.0", T0 + 2000);
+    await flushHeartbeat(f);
+    expect((await readHeartbeat(f))?.connected).toBe(new Date(T0 + 1000).toISOString());
+
+    // A next chat, and its connection, are written at once again.
+    noteSession(f, "0.55.0", T0 + 3000);
+    noteConnection(f, "0.55.0", T0 + 4000);
+    await flushHeartbeat(f);
+    const b = await readHeartbeat(f);
+    expect(b?.session).toBe(new Date(T0 + 3000).toISOString());
+    expect(b?.connected).toBe(new Date(T0 + 4000).toISOString());
   });
 
   it("reads a missing or damaged file as nothing", async () => {

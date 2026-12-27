@@ -14,6 +14,7 @@ import { SCHEMA_VERSION } from "../graph/types.js";
 import type { GraphSchema } from "../graph/types.js";
 import { POLICY_VERSION } from "../hooks/claude-md.js";
 import { ourHookCounts, type HooksConfig } from "../hooks/hooks-config.js";
+import { hooksState } from "../hooks/installer.js";
 import { readHeartbeat } from "../server/heartbeat.js";
 import type { McpConnection } from "../server/mcp.js";
 import { probeHealth, sameRoot } from "../server/owner.js";
@@ -243,7 +244,7 @@ async function environmentChecks(checks: DoctorCheck[], claudeBin: string): Prom
     );
   }
 
-  // claude CLI — needed for MCP registration + IDE integration.
+  // claude CLI — the buttons that start Claude need it.
   const hasClaude = await binWorks(claudeBin, ["--version"]);
   checks.push(
     hasClaude
@@ -251,7 +252,7 @@ async function environmentChecks(checks: DoctorCheck[], claudeBin: string): Prom
       : {
           status: "warn",
           label: "claude CLI",
-          detail: `'${claudeBin}' not found — MCP registration + IDE need it (set SYN_CLAUDE_BIN to override).`,
+          detail: `'${claudeBin}' not found — the buttons that start Claude need it (set SYN_CLAUDE_BIN to override).`,
         },
   );
 }
@@ -306,16 +307,43 @@ async function checkRegistration(
   };
 }
 
-/** Claude Code connects to the MCP server when a session starts. Hooks firing
- *  after Synthra started, with no connection, mean Claude runs here without
- *  Synthra's tools: a session started before Synthra registered, or a policy
- *  that blocks the server. */
+/** How long before its own SessionStart hook a chat can have connected, and
+ *  how long after it the doctor waits: Claude Code tries more than once. */
+const CONNECT_BEFORE_MS = 60_000;
+const CONNECT_AFTER_MS = 2 * 60_000;
+
+/**
+ * Did the last new Claude chat here reach Synthra's tools?
+ *
+ * Until v0.55 this asked whether any hook had fired since the server started
+ * without a handshake. An open chat goes on after a restart without a new
+ * handshake, so every restart raised the warning, Repair included. Now only a
+ * chat that started and never connected counts, and both times are on disk.
+ */
 async function checkConnection(
   heartbeatFile: string,
   connection: McpConnection | null,
-  startedAt: string,
 ): Promise<DoctorCheck> {
   const label = "Claude connection";
+  const beat = await readHeartbeat(heartbeatFile);
+  const session = Date.parse(beat?.session ?? "");
+  // The newer of the two: the file is up to half a minute behind.
+  const connected = Math.max(
+    Date.parse(beat?.connected ?? "") || 0,
+    Date.parse(connection?.lastSeen ?? "") || 0,
+  );
+  const missed =
+    Number.isFinite(session) &&
+    Date.now() - session > CONNECT_AFTER_MS &&
+    connected < session - CONNECT_BEFORE_MS;
+  if (missed) {
+    return {
+      status: "warn",
+      label,
+      detail:
+        "the last Claude chat started here has not connected to Synthra's tools. In that chat, type /mcp and reconnect synthra, or start a new chat. If this stays, check the Claude Code policy line below.",
+    };
+  }
   if (connection) {
     const who = `${connection.client === "claude-code" ? "Claude Code" : connection.client}${connection.clientVersion ? ` ${connection.clientVersion}` : ""}`;
     return {
@@ -324,21 +352,13 @@ async function checkConnection(
       detail: `${who} uses Synthra's tools (MCP ${connection.protocol}, last call ${ago(connection.lastSeen)})`,
     };
   }
-  const beat = await readHeartbeat(heartbeatFile);
-  const since = Date.parse(startedAt);
-  const after = Object.values(beat?.hooks ?? {}).some((t) => Date.parse(t ?? "") > since);
-  return after
-    ? {
-        status: "warn",
-        label,
-        detail:
-          "Claude has worked here since Synthra started, but never connected to its tools. Start a new Claude session; if this stays, check the Claude Code policy line below and /mcp in Claude Code.",
-      }
-    : {
-        status: "ok",
-        label,
-        detail: "no Claude session here since Synthra started",
-      };
+  return {
+    status: "ok",
+    label,
+    detail: beat?.connected
+      ? `Claude last used Synthra's tools ${ago(beat.connected)}; an open chat connects again by itself`
+      : "no new Claude chat here yet",
+  };
 }
 
 /** Codex reaches Synthra through `syn mcp` (v0.41) and `syn hook` (v0.42).
@@ -452,7 +472,7 @@ async function projectChecks(
 
   // Did Claude Code really connect? Only the server itself knows.
   if (selfPort !== undefined && opts.startedAt) {
-    checks.push(await checkConnection(paths.heartbeat, opts.connection ?? null, opts.startedAt));
+    checks.push(await checkConnection(paths.heartbeat, opts.connection ?? null));
   }
 
   // Codex, through `syn mcp`. Shown only to people who have Codex.
@@ -543,6 +563,13 @@ async function projectChecks(
         label: "Hooks",
         // Each extra copy is another run of the same hook on every event.
         detail: `registered ${worst}× in .claude/settings.local.json — every hook fires ${worst} times. Run \`syn .\` to repair.`,
+      });
+    } else if ((await hooksState(paths)) !== "current") {
+      checks.push({
+        status: "warn",
+        label: "Hooks",
+        detail:
+          "a hook script in .claude/hooks is missing or not the one this Synthra writes — run `syn .`.",
       });
     } else {
       checks.push({

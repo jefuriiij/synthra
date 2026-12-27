@@ -15,6 +15,8 @@ import {
 import { claudePolicy } from "../src/cli/claude-policy.js";
 import { SCHEMA_VERSION } from "../src/graph/types.js";
 import { POLICY_VERSION } from "../src/hooks/claude-md.js";
+import { installHooks } from "../src/hooks/installer.js";
+import { resolvePaths } from "../src/shared/paths.js";
 
 const find = (checks: DoctorCheck[], label: string) => checks.find((c) => c.label === label);
 
@@ -141,7 +143,7 @@ describe("runDoctorChecks", () => {
       join(dir, "CLAUDE.md"),
       `<!-- synthra-policy v${POLICY_VERSION} BEGIN -->\nx\n`,
     );
-    await writeFile(join(dir, ".claude", "settings.local.json"), JSON.stringify(hookSettings(1)));
+    await installHooks(resolvePaths(dir));
 
     const checks = await runDoctorChecks(dir);
     expect(find(checks, "Graph")?.status).toBe("ok");
@@ -155,12 +157,22 @@ describe("runDoctorChecks", () => {
   // run `syn .`" about an install whose hooks were present and firing.
   it("still sees the hooks after the meta marker is dropped", async () => {
     const dir = await mkdtemp(join(tmpdir(), "syn-doctor-"));
-    await mkdir(join(dir, ".claude"), { recursive: true });
+    await installHooks(resolvePaths(dir));
     const settings = hookSettings(1);
     for (const entry of settings.hooks.Stop) for (const h of entry.hooks) h.meta = undefined;
     await writeFile(join(dir, ".claude", "settings.local.json"), JSON.stringify(settings));
 
     expect(find(await runDoctorChecks(dir), "Hooks")?.status).toBe("ok");
+  });
+
+  // Registered, but the script is gone or old: it fails with no sign.
+  it("warns when a registered hook script is missing", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "syn-doctor-"));
+    await mkdir(join(dir, ".claude"), { recursive: true });
+    await writeFile(join(dir, ".claude", "settings.local.json"), JSON.stringify(hookSettings(1)));
+    const hooks = find(await runDoctorChecks(dir), "Hooks");
+    expect(hooks?.status).toBe("warn");
+    expect(hooks?.fix).toBe("restart");
   });
 
   // The duplicate-registration bug that the marker loss caused: each extra copy
@@ -293,18 +305,42 @@ describe("MCP registration, Claude connection and policy (v0.40)", () => {
     const startedAt = new Date(Date.now() - 60_000).toISOString();
     const opts = { environment: false, selfPort: 8123, startedAt };
 
+    const beat = (b: object) =>
+      writeFile(
+        join(dir, ".synthra-graph", "heartbeat.json"),
+        JSON.stringify({ version: "x", hooks: { reply: new Date().toISOString() }, ...b }),
+      );
+    const agoIso = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+    const check = async () =>
+      find(await runDoctorChecks(dir, { ...opts, connection: null }), "Claude connection");
+
     // Nobody worked here since the start: nothing to say.
     let c = find(await runDoctorChecks(dir, { ...opts, connection: null }), "Claude connection");
     expect(c?.status).toBe("ok");
 
-    // Hooks fired after the start, but Claude never connected: a warning.
-    await writeFile(
-      join(dir, ".synthra-graph", "heartbeat.json"),
-      JSON.stringify({ version: "x", hooks: { reply: new Date().toISOString() } }),
-    );
-    c = find(await runDoctorChecks(dir, { ...opts, connection: null }), "Claude connection");
+    // Hooks fire in a chat that was open before this server started. It goes on
+    // without a new handshake, so silence proves nothing. This was the false
+    // warning after every restart.
+    await beat({});
+    expect((await check())?.status).toBe("ok");
+    await beat({ session: agoIso(7200), connected: agoIso(7190) });
+    expect((await check())?.status).toBe("ok");
+
+    // A new chat gets time to connect.
+    await beat({ session: agoIso(30) });
+    expect((await check())?.status).toBe("ok");
+
+    // It had the time and did not connect: a warning, with what to do in Claude.
+    // Synthra can't fix this one, so it must not say a restart does.
+    await beat({ session: agoIso(600), connected: agoIso(7200) });
+    c = await check();
     expect(c?.status).toBe("warn");
-    expect(c?.detail).toContain("never connected");
+    expect(c?.detail).toContain("/mcp");
+    expect(c?.fix).toBeUndefined();
+
+    // Claude connects while its start hook still runs: a little before counts.
+    await beat({ session: agoIso(600), connected: agoIso(620) });
+    expect((await check())?.status).toBe("ok");
 
     const now = new Date().toISOString();
     c = find(
@@ -323,6 +359,17 @@ describe("MCP registration, Claude connection and policy (v0.40)", () => {
     expect(c?.status).toBe("ok");
     expect(c?.detail).toContain("Claude Code 2.1.292");
     expect(c?.detail).toContain("MCP 2025-11-25");
+
+    // One chat connected an hour ago; a newer one never did.
+    await beat({ session: agoIso(600) });
+    const old = {
+      client: "claude-code",
+      protocol: "2025-11-25",
+      at: agoIso(3600),
+      lastSeen: agoIso(3500),
+    };
+    c = find(await runDoctorChecks(dir, { ...opts, connection: old }), "Claude connection");
+    expect(c?.status).toBe("warn");
   });
 
   it("finds Claude Code settings that switch Synthra's hooks or tools off", async () => {

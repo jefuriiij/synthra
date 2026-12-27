@@ -28,8 +28,16 @@ $port = [int]$port
 if ($port -lt 1 -or $port -gt 65535) { exit 0 }
 if (([Uri]"http://127.0.0.1:$port/").Host -ne '127.0.0.1') { exit 0 }
 
+# "startup" is a new chat, "resume" and "compact" go on with an old one. The
+# doctor uses it to see whether a new chat reached Synthra's tools (v0.55).
+$query = ""
 try {
-    $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$port/prime" -Method GET -TimeoutSec 3
+    $source = [string](([Console]::In.ReadToEnd() | ConvertFrom-Json).source)
+    if ($source -match '^[a-z]{1,20}$') { $query = "?source=$source" }
+} catch {}
+
+try {
+    $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$port/prime$query" -Method GET -TimeoutSec 3
     if ($resp.primer) { Write-Output $resp.primer }
 } catch {
     # silent on failure — Claude continues without the primer

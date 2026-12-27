@@ -2,7 +2,7 @@
   "name": "synthra-vscode",
   "displayName": "Synthra",
   "description": "A memory and a skill book for Claude Code: it remembers your project, learns your workflows with your OK, and shows it all in the sidebar. Works in VS Code, Cursor, Antigravity and more.",
-  "version": "0.42.0",
+  "version": "0.43.0",
   "publisher": "jefuriiij",
   "icon": "resources/icon.png",
   "galleryBanner": {
@@ -107,7 +107,7 @@
       },
       {
         "command": "synthra.repair",
-        "title": "Synthra: Repair (re-run syn .)",
+        "title": "Synthra: Repair",
         "category": "Synthra"
       },
       {
@@ -300,7 +300,7 @@
         "synthra.autoRepair": {
           "type": "boolean",
           "default": true,
-          "description": "When the health check finds a problem a restart fixes (the port file, .mcp.json, the hooks, the CLAUDE.md block, a missing map), restart Synthra by itself and say what it fixed. Once per set of problems. Needs Synthra 0.48+."
+          "description": "When the health check finds a problem Synthra can fix (the port file, .mcp.json, the hooks, the CLAUDE.md block, a missing map), fix it by itself, with no restart and no popup. The log says what it fixed. Synthra 0.48 to 0.54 restarts to fix it, once per set of problems."
         },
         "synthra.checkForUpdates": {
           "type": "boolean",

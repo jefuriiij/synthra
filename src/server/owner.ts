@@ -13,7 +13,7 @@
 // widening it would break every hook already on disk. The ownership metadata
 // lives in a sibling file that only `syn` reads.
 
-import { unlink } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 
 import { readJsonFile, updateJsonFile, writeTextAtomic } from "../shared/json-store.js";
 import { log } from "../shared/logger.js";
@@ -87,6 +87,12 @@ export async function checkOwner(paths: SynthraPaths): Promise<OwnerCheck> {
     return { state: "foreign", record: rec, servedRoot: health.project_root };
   }
   return { state: "live", record: rec };
+}
+
+/** The port the hooks read, or null when the file is missing or damaged. */
+export async function readPortFile(paths: SynthraPaths): Promise<number | null> {
+  const n = Number((await readFile(paths.mcpPort, "utf8").catch(() => "")).trim());
+  return Number.isInteger(n) && n > 0 ? n : null;
 }
 
 /** Claim this project: write the owner record + the bare-integer port file. */

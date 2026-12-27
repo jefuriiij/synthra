@@ -101,7 +101,7 @@ Savings depend on the work. A refactor leans on the graph much more than a marku
 | **Agents** | The helper agents Claude started this week, and the task it gave each one. |
 | **Settings** | The memory and skill reminders, the memory size limits, skill approval and the Curator. **Back up** and **Restore** for a new device. |
 
-The status bar item shows whether Synthra runs. Click it to open the dashboard. When it is yellow or red, it lists what is wrong and offers **Repair**. Problems a restart fixes (the port file, `.mcp.json`, the hooks, the CLAUDE.md block, a missing map) are repaired by themselves: Synthra restarts on its own, keeps its port so open Claude chats keep working, and says what it fixed. It tries once per set of problems; `synthra.autoRepair` turns it off. Technical notes for the extension are in [`docs/EXTENSION.md`](./docs/EXTENSION.md).
+The status bar item shows whether Synthra runs. Click it to open the dashboard. When it is yellow or red, it lists what is wrong, with **Repair** when Synthra can fix it. Problems in Synthra's own setup (the port file, `.mcp.json`, the hooks, the CLAUDE.md block, a missing map) are fixed in the background, with no restart, so open Claude chats keep the tools. `synthra.autoRepair` turns that off. Technical notes for the extension are in [`docs/EXTENSION.md`](./docs/EXTENSION.md).
 
 ---
 
@@ -156,7 +156,7 @@ And two dialogs:
 | You need | Why |
 |---|---|
 | **Node 18+** | Synthra is plain Node. |
-| **The `claude` CLI on PATH** | Synthra registers its MCP server through it, so Claude Code sees the tools. |
+| **Claude Code** | Synthra adds itself to the project's `.mcp.json`, so Claude Code sees the tools. The `claude` command is needed only for buttons that start Claude, such as **Install with Claude**. |
 | **`jq`** (macOS and Linux) | The Bash hooks read JSON with it. Without it they do nothing. `brew install jq` or `apt install jq`. |
 
 No extra API key and no network service: everything runs on your computer. Not sure the setup is healthy? Run **`syn doctor`**.

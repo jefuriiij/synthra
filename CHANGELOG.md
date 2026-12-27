@@ -7,6 +7,40 @@ For older versions, see [GitHub Releases](https://github.com/jefuriiij/synthra/r
 
 ---
 
+## [0.55.0] (2026-12-27)
+
+### Fixed
+
+- **"Needs repair" after every start of the editor.** Synthra took its entry
+  out of `.mcp.json` when the editor closed and put it back late in the next
+  start. A Claude chat that opened before that never saw Synthra's tools, and
+  a restart could not help it. The entry now stays when the editor stops
+  Synthra, and is written first at a start. A chat that opens too early
+  connects by itself when Synthra is up. (`syn .` in a terminal still takes
+  the entry out at the end.)
+- **False "Claude connection" warnings.** After a restart, an open chat goes on
+  without a new handshake, and the doctor called that "never connected". It now
+  warns only when a new chat started and did not reach the tools.
+- **No mix-up between projects.** The address in `.mcp.json` now says which
+  project it is for, and the Synthra of another project refuses it. Each
+  project also keeps a port of its own while there are free ones.
+
+### Added
+
+- **Synthra repairs itself without a restart.** `POST /heal` fixes the hooks,
+  `.mcp.json`, the CLAUDE.md block, the port file and a missing map while the
+  server runs, so open chats keep the tools. The extension (0.43.0) calls it
+  before it shows a problem.
+- The doctor also warns when a hook script is missing or old, not only when
+  the hooks are not registered.
+
+### Changed
+
+- A start writes hook scripts and settings only when they differ.
+- The `claude` command is no longer needed to register Synthra.
+
+---
+
 ## [0.54.1] (2026-12-23)
 
 ### Fixed

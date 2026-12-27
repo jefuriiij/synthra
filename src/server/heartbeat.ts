@@ -25,12 +25,26 @@ export interface Heartbeat {
   version: string;
   /** ISO time each hook last reached the server. */
   hooks: Partial<Record<HookName, string>>;
+  /** When the last new Claude chat started here (v0.55). */
+  session?: string;
+  /** When Claude Code last used the MCP server (v0.55). Kept across restarts:
+   *  an open chat goes on without a new handshake, so a server that has just
+   *  started can't tell from its own memory. */
+  connected?: string;
 }
 
 export const WRITE_EVERY_MS = 30_000;
 
+interface Live {
+  beat: Heartbeat;
+  writtenAt: number;
+  writing?: Promise<void>;
+  /** Something that must be on disk came in while a write was under way. */
+  again?: boolean;
+}
+
 /** By heartbeat path: one entry per server (one project). */
-const live = new Map<string, { beat: Heartbeat; writtenAt: number; writing?: Promise<void> }>();
+const live = new Map<string, Live>();
 
 /**
  * Note that a hook reached the server. Never throws and never slows the hook
@@ -38,34 +52,73 @@ const live = new Map<string, { beat: Heartbeat; writtenAt: number; writing?: Pro
  * the next beat.
  */
 export function noteHook(file: string, hook: HookName, version: string, now = Date.now()): void {
+  note(file, version, now, (beat, at) => {
+    const first = beat.hooks[hook] === undefined;
+    beat.hooks[hook] = at;
+    return first;
+  });
+}
+
+/** Note that a new Claude chat started. */
+export function noteSession(file: string, version: string, now = Date.now()): void {
+  note(file, version, now, (beat, at) => {
+    beat.session = at;
+    return true;
+  });
+}
+
+/** Note that Claude Code reached the MCP server. */
+export function noteConnection(file: string, version: string, now = Date.now()): void {
+  note(file, version, now, (beat, at) => {
+    const first = beat.connected === undefined || beat.connected < (beat.session ?? "");
+    beat.connected = at;
+    return first;
+  });
+}
+
+/** `change` edits the beat and says whether it must be on disk now, not
+ *  just with the next write. */
+function note(
+  file: string,
+  version: string,
+  now: number,
+  change: (beat: Heartbeat, at: string) => boolean,
+): void {
   let s = live.get(file);
   if (!s) {
     s = { beat: { version, hooks: {} }, writtenAt: 0 };
     live.set(file, s);
   }
-  const first = s.beat.hooks[hook] === undefined;
   s.beat.version = version;
-  s.beat.hooks[hook] = new Date(now).toISOString();
-  if (s.writing || (!first && now - s.writtenAt < WRITE_EVERY_MS)) return;
+  const must = change(s.beat, new Date(now).toISOString());
+  if (s.writing) {
+    s.again ||= must;
+    return;
+  }
+  if (!must && now - s.writtenAt < WRITE_EVERY_MS) return;
+  s.writtenAt = now;
+  s.writing = write(file, s);
+}
 
-  const state = s;
-  state.writtenAt = now;
-  state.writing = (async () => {
-    try {
+async function write(file: string, state: Live): Promise<void> {
+  try {
+    do {
+      state.again = false;
       // Merge over what is on disk: hooks this process hasn't seen yet (a
       // restart, a second editor window) keep their last time.
       const prev = await readHeartbeat(file);
       await mkdir(dirname(file), { recursive: true });
       await writeJsonAtomic(file, {
+        ...prev,
         ...state.beat,
         hooks: { ...prev?.hooks, ...state.beat.hooks },
       });
-    } catch {
-      // best effort: the next beat writes again
-    } finally {
-      state.writing = undefined;
-    }
-  })();
+    } while (state.again);
+  } catch {
+    // best effort: the next beat writes again
+  } finally {
+    state.writing = undefined;
+  }
 }
 
 /** Wait for a background write. Tests, and a server shutting down. */
@@ -77,5 +130,11 @@ export async function readHeartbeat(file: string): Promise<Heartbeat | null> {
   const r = await readJsonFile<Heartbeat>(file);
   if (r.status !== "ok" || !r.data || typeof r.data !== "object") return null;
   const hooks = r.data.hooks && typeof r.data.hooks === "object" ? r.data.hooks : {};
-  return { version: typeof r.data.version === "string" ? r.data.version : "", hooks };
+  const { session, connected } = r.data;
+  return {
+    version: typeof r.data.version === "string" ? r.data.version : "",
+    hooks,
+    ...(typeof session === "string" ? { session } : {}),
+    ...(typeof connected === "string" ? { connected } : {}),
+  };
 }

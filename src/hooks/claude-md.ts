@@ -10,10 +10,8 @@
 // and every "Project instructions" setting. Claude Code never loads it twice.
 
 import { realpath } from "node:fs/promises";
-import { updateTextFile } from "../shared/json-store.js";
+import { updateTextFile, writeTarget } from "../shared/json-store.js";
 import { basename, dirname, join } from "node:path";
-
-import { writeTarget } from "./agents-md.js";
 
 export const POLICY_VERSION = 13;
 export const POLICY_BEGIN = `<!-- synthra-policy v${POLICY_VERSION} BEGIN -->`;

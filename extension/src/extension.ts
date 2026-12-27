@@ -32,6 +32,8 @@ import * as vscode from "vscode";
 
 import {
   adviseUpdate,
+  canRepair,
+  carryChecks,
   type DoctorCheck,
   type DoctorReport,
   fixedBy,
@@ -99,6 +101,8 @@ let panelsKey = "";
 let health: DoctorReport | null = null;
 /** The CLI predates /doctor (< 0.32): no light, no polling, no errors. */
 let healthUnsupported = false;
+/** The CLI predates /heal (< 0.55): repairs need a restart, as before. */
+let healUnsupported = false;
 /** The problem set the last automatic repair was for, and the problems it
  *  restarted Synthra for: checked on the next health report to say what it
  *  fixed. */
@@ -197,7 +201,7 @@ function render(): void {
             ]
           : []),
         "",
-        problems.length ? "Click for details and Repair." : "Click to open the dashboard.",
+        problems.length ? "Click for details." : "Click to open the dashboard.",
       ].filter((l, idx, all) => l !== "" || (idx > 0 && all[idx - 1] !== ""));
       // A problem outranks the dashboard shortcut: when something is wrong, the
       // click should go where the fix is.
@@ -384,8 +388,11 @@ function runSyn(args: string[], timeoutMs: number): Promise<string | null> {
  * Those are asked for once after start, not on every poll: they don't change
  * minute to minute, and `claude --version` is a Node cold start each time.
  */
-async function checkHealth(full: boolean, opts: { quiet?: boolean } = {}): Promise<void> {
-  if (state.kind !== "running" || healthUnsupported) return;
+async function checkHealth(
+  full: boolean,
+  opts: { quiet?: boolean; heal?: boolean } = {},
+): Promise<"healing" | undefined> {
+  if (state.kind !== "running" || healthUnsupported) return undefined;
   const port = state.info.mcpPort;
   const gen = healthGen;
   lastHealthAt = Date.now();
@@ -394,7 +401,8 @@ async function checkHealth(full: boolean, opts: { quiet?: boolean } = {}): Promi
     full ? 15_000 : 5_000,
   );
   // Stopped, restarting, or restarted while we waited — this answer is stale.
-  if (gen !== healthGen || state.kind !== "running" || state.info.mcpPort !== port) return;
+  if (gen !== healthGen || state.kind !== "running" || state.info.mcpPort !== port)
+    return undefined;
 
   if (r.status === 404) {
     // A CLI older than 0.32. Say it once in the log and step aside: no light,
@@ -402,36 +410,57 @@ async function checkHealth(full: boolean, opts: { quiet?: boolean } = {}): Promi
     healthUnsupported = true;
     stopHealthPolling();
     out.appendLine("[ext] this syn has no /doctor (needs 0.32+) — health light off.");
-    return;
+    return undefined;
   }
   if (r.status !== 200 || !r.body || !Array.isArray(r.body.checks)) {
     // Couldn't reach it this time. Keep the last known state rather than
     // flashing the light for one missed poll; the next poll will tell.
     out.appendLine(`[ext] health check failed (status ${r.status || "no response"}).`);
-    return;
+    return undefined;
   }
 
-  // A light poll carries no environment checks. Keep the ones from the last
-  // full check so a real `claude CLI` warning doesn't vanish between polls.
-  const report = r.body;
-  if (!full && health) {
-    const seen = new Set(report.checks.map((c) => c.label));
-    const carried = health.checks.filter((c) => !seen.has(c.label) && ENV_LABELS.has(c.label));
-    report.checks = [...carried, ...report.checks];
-    report.status = worstOf(report.checks);
+  let report = r.body;
+  if (!full && health) report.checks = carryChecks(report.checks, health.checks, ENV_LABELS);
+
+  // Problems Synthra can fix by itself: it fixes them where it runs, before
+  // the light changes, with no restart and no popup (extension 0.43).
+  let healing = false;
+  const wants = opts.heal || config().get<boolean>("autoRepair", true);
+  if (wants && !healUnsupported && restartProblems(report.checks).length > 0) {
+    const h = await postJson<DoctorReport & { healed?: string[] }>(
+      `http://127.0.0.1:${port}/heal`,
+      {},
+      30_000,
+    );
+    if (gen !== healthGen || state.kind !== "running" || state.info.mcpPort !== port)
+      return undefined;
+    if (h.status === 404) healUnsupported = true;
+    else if (h.status === 200 && h.body && Array.isArray(h.body.checks)) {
+      const { healed = [], ...after } = h.body;
+      if (healed.length > 0) out.appendLine(`[ext] fixed without a restart: ${healed.join(", ")}`);
+      report = { ...after, checks: carryChecks(after.checks, report.checks, ENV_LABELS) };
+    } else {
+      // No answer in time: it is still at work. The next check tells.
+      out.appendLine("[ext] Synthra is still fixing something; checking again later.");
+      healing = true;
+    }
   }
+  report.status = worstOf(report.checks);
   health = report;
   healthCheckedAt = new Date();
   render();
-  if (reportAutoRepair(report)) return;
-  if (maybeAutoRepair(report)) return;
+  if (healing) return "healing";
+  if (reportAutoRepair(report)) return undefined;
+  if (maybeAutoRepair(report)) return undefined;
   await maybeNotifyHealth(report, opts.quiet === true);
+  return undefined;
 }
 
 /**
  * Restart Synthra by itself for problems a restart fixes (extension 0.39,
  * Synthra 0.48+ marks them): the port file, .mcp.json, the hooks, the
- * CLAUDE.md block, a missing map. Once per set of problems, so one a restart
+ * CLAUDE.md block, a missing map. Since extension 0.43 only for what is left
+ * after /heal, or on an older Synthra. Once per set of problems, so one a restart
  * doesn't fix falls through to the usual popup and stays there. The set is
  * forgotten when those problems are gone, so a later return is tried again.
  */
@@ -449,7 +478,7 @@ function maybeAutoRepair(report: DoctorReport): boolean {
   out.appendLine(
     `[ext] auto-repair: restarting for ${d.problems.map((c) => `${c.label} (${c.detail})`).join("; ")}`,
   );
-  void repair();
+  void restart();
   return true;
 }
 
@@ -504,7 +533,7 @@ async function maybeNotifyHealth(report: DoctorReport, quiet: boolean): Promise<
   // Awaiting it held checkHealth open — and at startup the poll timer and the
   // update check are chained after the first checkHealth, so one ignored
   // warning meant neither ever ran.
-  void show(text, "Repair", "Details").then((pick) => {
+  void show(text, ...(canRepair(report) ? ["Repair"] : []), "Details").then((pick) => {
     if (pick === "Repair") void repair();
     else if (pick === "Details") void showHealth();
   });
@@ -547,11 +576,15 @@ async function showHealth(full = false): Promise<void> {
 
   type Item = vscode.QuickPickItem & { action?: "repair" | "recheck" | "doctor" };
   const items: Item[] = [
-    {
-      label: "$(tools) Repair",
-      description: "restart Synthra — re-runs `syn .`, which reinstalls hooks and re-registers MCP",
-      action: "repair",
-    },
+    ...(canRepair(health)
+      ? [
+          {
+            label: "$(tools) Repair",
+            description: "fix the hooks, .mcp.json, CLAUDE.md block and port file",
+            action: "repair" as const,
+          },
+        ]
+      : []),
     { label: "$(refresh) Check again", action: "recheck" },
     { label: "$(terminal) Run full doctor in a terminal", action: "doctor" },
     { label: "", kind: vscode.QuickPickItemKind.Separator },
@@ -571,11 +604,37 @@ async function showHealth(full = false): Promise<void> {
   else if (pick?.action === "doctor") await vscode.commands.executeCommand("synthra.runDoctor");
 }
 
-/** Nearly every doctor warning says "run `syn .`". A restart IS `syn .` — the
- *  managed start re-installs hooks, rewrites the policy block and re-registers
- *  MCP — so this one action covers them. */
+/** The Repair button. Synthra 0.55+ fixes its files while it runs, so open
+ *  Claude chats keep the tools; a restart is only for what is left. */
 async function repair(): Promise<void> {
-  out.appendLine("[ext] repair: restarting Synthra (re-runs syn .)");
+  if (state.kind === "running" && !healUnsupported) {
+    out.appendLine("[ext] repair: checking and fixing in place");
+    const gen = healthGen;
+    if ((await checkHealth(false, { quiet: true, heal: true })) === "healing") {
+      // A restart now would cut that work off.
+      void vscode.window.showInformationMessage(
+        "Synthra is still fixing its setup. The status bar turns normal when it is done.",
+      );
+      return;
+    }
+    // It restarted by itself, or the window is closing.
+    if (gen !== healthGen) return;
+    if (!healUnsupported && health && restartProblems(health.checks).length === 0) {
+      if (health.status === "ok") {
+        void vscode.window.showInformationMessage("Synthra is healthy. Nothing else to repair.");
+      } else {
+        await showHealth();
+      }
+      return;
+    }
+  }
+  await restart();
+}
+
+/** A restart IS `syn .`: the managed start re-installs hooks, rewrites the
+ *  policy block and re-registers MCP. */
+async function restart(): Promise<void> {
+  out.appendLine("[ext] restarting Synthra (re-runs syn .)");
   await stop();
   await start(true);
 }
@@ -631,7 +690,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
       `Synthra ${advice.installed} is installed, but this window is still running ${advice.running}.`,
       "Restart",
     );
-    if (pick === "Restart") await repair();
+    if (pick === "Restart") await restart();
     return;
   }
   if (manual) {
@@ -886,6 +945,7 @@ async function start(explicit: boolean): Promise<void> {
       healthGen++;
       health = null;
       healthUnsupported = false;
+      healUnsupported = false;
       void checkHealth(true).then(() => {
         startHealthPolling();
         return checkForUpdates(false);
@@ -1014,10 +1074,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     vscode.commands.registerCommand("synthra.start", () => start(true)),
     vscode.commands.registerCommand("synthra.stop", () => stop()),
-    vscode.commands.registerCommand("synthra.restart", async () => {
-      await stop();
-      await start(true);
-    }),
+    vscode.commands.registerCommand("synthra.restart", () => restart()),
     vscode.commands.registerCommand("synthra.showOutput", () => out.show()),
     vscode.commands.registerCommand("synthra.openDashboard", () => {
       const url = state.kind === "running" ? state.info.dashboardUrl : null;

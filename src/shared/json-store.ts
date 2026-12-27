@@ -20,7 +20,17 @@
 // their readers already skip unparseable lines; wrapping them would add cost for
 // no safety.
 
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 /** A file that exists but won't parse is NOT the same as one that isn't there. */
@@ -260,6 +270,38 @@ export type TextUpdateResult =
   | { status: "unchanged" };
 
 /**
+ * The file to actually write. Repos often symlink CLAUDE.md and AGENTS.md to
+ * one another, or share one .mcp.json; an atomic write (temp file + rename) on the link itself would
+ * replace the link with a plain file and silently split them. Writing through
+ * to the real file keeps the link — and the shared file gets both blocks,
+ * which is harmless: each tool reads the part meant for it.
+ */
+export async function writeTarget(path: string): Promise<string> {
+  try {
+    if ((await lstat(path)).isSymbolicLink()) return await realpath(path);
+  } catch {
+    // Missing, or a dangling link: write the path as given.
+  }
+  return path;
+}
+
+/** null only when there is no file. A file that is there but can't be read
+ *  (an antivirus holds it, no permission) is tried again for a moment, then
+ *  thrown: read as "no file", the update would replace the user's text with
+ *  ours alone. */
+async function readText(path: string): Promise<string | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await readFile(path, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      if (attempt >= 10) throw err;
+      await sleep(50);
+    }
+  }
+}
+
+/**
  * The text sibling of `updateJsonFile`, for files we append to but do not own:
  * `.gitignore` and `CLAUDE.md`. Same per-path serialization and same
  * byte-compare before the rename, so an edit the user (or another tool) makes
@@ -289,7 +331,7 @@ async function updateTextOnce(
   const retries = opts.retries ?? 10;
 
   for (let attempt = 0; ; attempt++) {
-    const before = await readRaw(path);
+    const before = await readText(path);
     const next = mutate(before);
     if (next === null || next === before) return { status: "unchanged" };
 

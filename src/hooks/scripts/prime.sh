@@ -24,7 +24,18 @@ if [ "${#PORT}" -gt 5 ] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then exit
 # jq -r also decodes JSON escapes, so we print with %s (not %b). No jq → no primer.
 if ! command -v jq >/dev/null 2>&1; then exit 0; fi
 
-PRIMER=$(curl -sS --max-time 3 "http://127.0.0.1:$PORT/prime" 2>/dev/null \
+# "startup" is a new chat, "resume" and "compact" go on with an old one. The
+# doctor uses it to see whether a new chat reached Synthra's tools (v0.55).
+QUERY=""
+if [ ! -t 0 ]; then
+  SOURCE=$(jq -r '.source // empty' 2>/dev/null)
+  case "$SOURCE" in
+    "" | *[!a-z]*) ;;
+    *) QUERY="?source=$SOURCE" ;;
+  esac
+fi
+
+PRIMER=$(curl -sS --max-time 3 "http://127.0.0.1:$PORT/prime$QUERY" 2>/dev/null \
   | jq -r '.primer // empty' 2>/dev/null \
   | head -c 9500)
 

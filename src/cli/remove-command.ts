@@ -11,19 +11,17 @@
 
 import { readFile, readdir, rm, rmdir, stat, unlink } from "node:fs/promises";
 
-import { writeJsonAtomic, writeTextAtomic } from "../shared/json-store.js";
+import { writeJsonAtomic, writeTarget, writeTextAtomic } from "../shared/json-store.js";
 import { basename, join, resolve } from "node:path";
 
-import { AGENTS_TITLE, rulesSkeleton, stripAgentsBlock, writeTarget } from "../hooks/agents-md.js";
+import { AGENTS_TITLE, rulesSkeleton, stripAgentsBlock } from "../hooks/agents-md.js";
 import { isSynthraOnlyClaudeMd, stripPolicyBlock } from "../hooks/claude-md.js";
 import { ourHookCounts, stripOurHooks, type HooksConfig } from "../hooks/hooks-config.js";
-import { loadConfig } from "../shared/config.js";
 import { log } from "../shared/logger.js";
 import { resolvePaths, type SynthraPaths } from "../shared/paths.js";
 import { forgetProject } from "../shared/project-registry.js";
 import { GITIGNORE_ENTRIES } from "./bootstrap.js";
 import { promptYesNo } from "./self-update.js";
-import { unregisterMcp } from "./start-claude.js";
 
 export interface RemovalResult {
   /** Artifacts deleted or stripped. */
@@ -229,16 +227,17 @@ export async function removeSynthra(projectRootRaw: string): Promise<RemovalResu
     }
   }
 
-  // 6. .mcp.json — direct fallback for when the claude CLI wasn't available to
-  // deregister: drop the synthra server entry; delete the file if it was the
-  // only thing in there.
+  // 6. .mcp.json: drop the synthra server entry; delete the file if it was
+  // the only thing in there.
   const mcpPath = join(projectRoot, ".mcp.json");
   const mcpRaw = await readIfExists(mcpPath);
   if (mcpRaw === null) {
     result.skipped.push(".mcp.json");
   } else {
     try {
-      const mcp = JSON.parse(mcpRaw) as { mcpServers?: Record<string, unknown> };
+      const mcp = JSON.parse(mcpRaw.replace(/^\uFEFF/, "")) as {
+        mcpServers?: Record<string, unknown>;
+      };
       const servers = mcp.mcpServers ?? {};
       const hadSynthra = "synthra" in servers;
       if (hadSynthra) delete servers.synthra;
@@ -248,7 +247,7 @@ export async function removeSynthra(projectRootRaw: string): Promise<RemovalResu
         await unlink(mcpPath);
         result.removed.push(".mcp.json (was synthra-only)");
       } else if (hadSynthra) {
-        await writeJsonAtomic(mcpPath, mcp);
+        await writeJsonAtomic(await writeTarget(mcpPath), mcp);
         result.kept.push(".mcp.json (synthra entry removed)");
       } else {
         result.skipped.push(".mcp.json (no synthra entry)");
@@ -322,14 +321,6 @@ export async function removeCommand(rawPath: string, opts: { yes?: boolean } = {
       log.info("aborted — nothing was changed.");
       return;
     }
-  }
-
-  // Deregister via the claude CLI first (writes .mcp.json); the core's direct
-  // .mcp.json fallback covers machines where `claude` isn't on PATH.
-  try {
-    await unregisterMcp(loadConfig().claudeBin, projectRoot);
-  } catch {
-    // best-effort
   }
 
   const result = await removeSynthra(projectRoot);

@@ -17,4 +17,7 @@ export interface ServerContext {
   /** The home folder whose `~/.claude/rules` graph_read checks. Tests set it;
    *  the server uses the real one. */
   home?: string;
+  /** Set when the server starts to stop: a repair under way then stops too,
+   *  or it would write the port file again for a server that is gone. */
+  stopping?: boolean;
 }

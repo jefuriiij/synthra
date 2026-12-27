@@ -4,7 +4,7 @@
 // whenever it couldn't parse it.
 
 import { describe, it, expect } from "vitest";
-import { mkdtemp, readFile, readdir, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, stat, utimes, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -136,6 +136,48 @@ describe("installHooks", () => {
     for (const script of r.scriptsWritten) {
       expect((await readFile(script, "utf8")).length).toBeGreaterThan(0);
     }
+  });
+
+  // A write of a .ps1 took minutes on one PC, at each start of the editor.
+  it("writes nothing on a second run", async () => {
+    const paths = await project();
+    const first = await installHooks(paths);
+    const file = first.scripts[0] as string;
+    const before = [(await stat(file)).mtimeMs, (await stat(paths.claudeSettings)).mtimeMs];
+
+    const second = await installHooks(paths);
+    expect(second.scripts).toEqual(first.scripts);
+    expect(second.scriptsWritten).toEqual([]);
+    expect(second.settingsUpdated).toBe(false);
+    expect([(await stat(file)).mtimeMs, (await stat(paths.claudeSettings)).mtimeMs]).toEqual(
+      before,
+    );
+
+    await writeFile(file, "old", "utf8");
+    expect((await installHooks(paths)).scriptsWritten).toEqual([file]);
+    expect(await hooksState(paths)).toBe("current");
+  });
+
+  it("removes its own old temp files only", async () => {
+    const paths = await project();
+    await mkdir(paths.claudeHooksDir, { recursive: true });
+    const put = async (name: string, hoursOld: number) => {
+      const f = join(paths.claudeHooksDir, name);
+      await writeFile(f, "x");
+      const t = Date.now() / 1000 - hoursOld * 3600;
+      await utimes(f, t, t);
+    };
+    await put("synthra-prime.ps1.123.456.tmp", 2);
+    await put("synthra-prime.ps1.123.789.tmp", 0);
+    await put("mine.ps1.123.456.tmp", 2);
+    await put("synthra-notes.tmp", 2);
+    await installHooks(paths);
+    const left = (await readdir(paths.claudeHooksDir)).filter((n) => n.endsWith(".tmp")).sort();
+    expect(left).toEqual([
+      "mine.ps1.123.456.tmp",
+      "synthra-notes.tmp",
+      "synthra-prime.ps1.123.789.tmp",
+    ]);
   });
 
   it("leaves no temp files behind", async () => {

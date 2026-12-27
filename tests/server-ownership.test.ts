@@ -12,7 +12,6 @@ import { mkdtemp, mkdir, readFile, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { readRegisteredPort, unregisterMcp } from "../src/cli/start-claude.js";
 import {
   checkOwner,
   claimOwnership,
@@ -21,6 +20,7 @@ import {
   sameRoot,
 } from "../src/server/owner.js";
 import { reserveFreePort } from "../src/server/port.js";
+import { readRegisteredPort, unregisterMcp } from "../src/shared/mcp-registration.js";
 import { resolvePaths } from "../src/shared/paths.js";
 
 /**
@@ -203,7 +203,7 @@ describe("reserveFreePort", () => {
 describe("unregisterMcp", () => {
   // `--scope project` is ONE shared entry in .mcp.json, not one per process.
   // Removing it unconditionally on shutdown is what dropped a live server's
-  // registration mid-session with both `claude mcp` calls exiting 0.
+  // registration mid-session.
   const writeReg = (dir: string, port: number) =>
     writeFile(
       join(dir, ".mcp.json"),
@@ -226,9 +226,7 @@ describe("unregisterMcp", () => {
   it("does nothing when the registration points at someone else's port", async () => {
     const dir = await project();
     await writeReg(dir, 9999);
-    // A bogus bin would fail loudly if we got as far as spawning it; the point
-    // is that the port check returns first and .mcp.json survives untouched.
-    await unregisterMcp("definitely-not-a-real-binary", dir, 8083);
+    await unregisterMcp(dir, 8083);
     expect(await readRegisteredPort(dir)).toBe(9999);
   });
 });

@@ -21,7 +21,9 @@ import { LearnRuntime } from "../learn/runtime.js";
 import { loadConfig } from "../shared/config.js";
 import { forbiddenHostMessage, isAllowedHost } from "../shared/host-guard.js";
 import { log } from "../shared/logger.js";
-import type { SynthraPaths } from "../shared/paths.js";
+import { isForProject } from "../shared/mcp-registration.js";
+import { type SynthraPaths, resolvePaths, sameRoot } from "../shared/paths.js";
+import { listProjects } from "../shared/project-registry.js";
 import {
   type Backup,
   checkBackup,
@@ -30,7 +32,8 @@ import {
   restoreSummary,
 } from "../learn/backup.js";
 import type { ServerContext } from "./context.js";
-import { type HookName, noteHook } from "./heartbeat.js";
+import { healProject, healSettled } from "./heal.js";
+import { type HookName, noteConnection, noteHook, noteSession } from "./heartbeat.js";
 import { handleMcpRequest, mcpConnection, VIA_HEADER } from "./mcp.js";
 import { checkOwner, claimOwnership, releaseOwnership } from "./owner.js";
 import { answers, reserveFreePort, type PortReservation } from "./port.js";
@@ -210,15 +213,30 @@ function buildApp(ctx: ServerContext, port: number, version: string): Hono {
   // `claude --version`) — the extension asks for those once, not per poll.
   // `version` is the version of THIS server process, which is not necessarily
   // what's installed: another window may have upgraded the package since.
-  app.get("/doctor", async (c) => {
-    const checks = await runDoctorChecks(ctx.paths.projectRoot, {
-      environment: c.req.query("env") === "1",
+  const doctor = (environment: boolean) =>
+    runDoctorChecks(ctx.paths.projectRoot, {
+      environment,
       selfPort: port,
       connection: mcpConnection(ctx),
       codexConnection: mcpConnection(ctx, "stdio"),
       startedAt,
     });
+  app.get("/doctor", async (c) => {
+    const checks = await doctor(c.req.query("env") === "1");
     return c.json({ version, status: worstStatus(checks), checks });
+  });
+
+  // Fix what the doctor marks as fixable, in place (v0.55). A restart fixes the
+  // same things, but it cuts every open Claude chat off from the tools.
+  // `healed` names the checks that were wrong and are fine now.
+  app.post("/heal", async (c) => {
+    const before = (await doctor(false)).filter((x) => x.status !== "ok" && x.fix === "restart");
+    if (before.length > 0) await healProject(ctx, port, version);
+    const checks = await doctor(false);
+    const wrong = new Set(checks.filter((x) => x.status !== "ok").map((x) => x.label));
+    const healed = before.map((x) => x.label).filter((l) => !wrong.has(l));
+    if (healed.length > 0) log.info(`fixed by itself: ${healed.join(", ")}`);
+    return c.json({ version, status: worstStatus(checks), checks, healed });
   });
 
   // The heartbeat tells the doctor that Claude Code's hooks work. Codex's
@@ -230,6 +248,9 @@ function buildApp(ctx: ServerContext, port: number, version: string): Hono {
 
   app.get("/prime", async (c) => {
     beat("start", c);
+    // A new Claude chat, not a resumed or compacted one: it connects to the
+    // MCP server now or not at all, and the doctor waits to see it.
+    if (c.req.query("source") === "startup") noteSession(ctx.paths.heartbeat, version);
     return c.json(await handlePrime(ctx, port));
   });
 
@@ -359,12 +380,25 @@ function buildApp(ctx: ServerContext, port: number, version: string): Hono {
     return c.json(await handleSettingsPost(body, ctx));
   });
 
+  // No server-sent stream here. The MCP spec asks for 405 then; the plain 404
+  // before v0.55 made Claude Code log a connection error on every connect.
+  app.get("/mcp", (c) => c.json({ error: "Synthra answers MCP over POST only." }, 405));
+
   app.post("/mcp", async (c) => {
+    if (!isForProject(c.req.query("project"), ctx.paths.projectRoot)) {
+      return c.json(
+        {
+          error: `This is Synthra for another project (${ctx.paths.projectRoot}). Start Synthra in yours, then connect again.`,
+        },
+        404,
+      );
+    }
     const body = await c.req.json().catch(() => null);
     // `syn mcp` (the stdio bridge for Codex) says so, so its sessions get
     // their own connection record.
     const via = c.req.header(VIA_HEADER) === "stdio" ? "stdio" : "http";
     const answer = await handleMcpRequest(body, ctx, via);
+    if (via === "http") noteConnection(ctx.paths.heartbeat, version);
     // A notification is accepted with no body (MCP Streamable HTTP).
     return answer ? c.json(answer) : c.body(null, 202);
   });
@@ -431,6 +465,7 @@ async function bindServer(
   version: string,
   explicitPort: number | undefined,
   preferredPort?: number,
+  claimed?: ReadonlySet<number>,
 ): Promise<{ port: number; nodeServer: NodeServer }> {
   const attempts = explicitPort ? 1 : BIND_ATTEMPTS;
   for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -450,6 +485,7 @@ async function bindServer(
         undefined,
         undefined,
         attempt === 1 ? preferredPort : undefined,
+        claimed,
       );
       port = reservation.port;
       await reservation.release();
@@ -467,6 +503,19 @@ async function bindServer(
       ? `Synthra: port ${explicitPort} is already in use`
       : `Synthra: lost the race for a free port ${BIND_ATTEMPTS} times in a row`,
   );
+}
+
+/** The ports the machine's other projects had last time. */
+async function portsOfOthers(root: string): Promise<Set<number>> {
+  const projects = await listProjects().catch(() => []);
+  const ports = await Promise.all(
+    projects
+      .filter((p) => !sameRoot(p.path, root))
+      .map(async (p) =>
+        Number(await readFile(resolvePaths(p.path).lastPort, "utf8").catch(() => "")),
+      ),
+  );
+  return new Set(ports.filter((p) => Number.isInteger(p) && p > 0));
 }
 
 export async function startServer(
@@ -504,6 +553,7 @@ export async function startServer(
     version,
     options.port,
     Number.isInteger(lastPort) && lastPort > 0 ? lastPort : undefined,
+    options.port ? undefined : await portsOfOthers(paths.projectRoot),
   );
 
   // Only now — with the port genuinely ours — tell the hooks where we are.
@@ -575,6 +625,7 @@ export async function startServer(
     port,
     url,
     async stop() {
+      ctx.stopping = true;
       clearTimeout(curatorFirst);
       clearTimeout(verifyOffer);
       clearInterval(curatorEvery);
@@ -583,6 +634,7 @@ export async function startServer(
       await gitWatcher.stop().catch(() => undefined);
       // Persist any pending usage signal before we go down.
       await ctx.learn?.flush().catch(() => undefined);
+      await healSettled(ctx).catch(() => undefined);
       // Drop the port file + owner record so hooks can't keep POSTing at a
       // dead port (which they'd do silently). Only removes OUR record.
       await releaseOwnership(paths);

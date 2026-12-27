@@ -6,6 +6,8 @@ import { describe, it, expect } from "vitest";
 
 import {
   adviseUpdate,
+  canRepair,
+  carryChecks,
   compareVersions,
   type DoctorCheck,
   parseVersion,
@@ -115,5 +117,33 @@ describe("health notifications", () => {
     expect(worstOf([c("ok", "a"), c("warn", "b")])).toBe("warn");
     expect(worstOf([c("warn", "a"), c("fail", "b")])).toBe("fail");
     expect(worstOf([])).toBe("ok");
+  });
+});
+
+describe("the Repair button (extension 0.43)", () => {
+  const check = (label: string, status: DoctorCheck["status"], fix?: "restart"): DoctorCheck => ({
+    label,
+    status,
+    detail: "",
+    ...(fix ? { fix } : {}),
+  });
+  const report = (version: string, checks: DoctorCheck[]) => ({
+    version,
+    status: worstOf(checks),
+    checks,
+  });
+
+  it("shows only for what Synthra can fix", () => {
+    expect(canRepair(report("0.55.0", [check("Hooks", "warn", "restart")]))).toBe(true);
+    // Something in Claude: a restart cuts the chat off and fixes nothing.
+    expect(canRepair(report("0.55.0", [check("Claude connection", "warn")]))).toBe(false);
+    // An old Synthra doesn't say, so the button stays.
+    expect(canRepair(report("0.47.0", [check("Hooks", "warn")]))).toBe(true);
+  });
+
+  it("keeps the environment checks a light report leaves out", () => {
+    const before = [check("claude CLI", "warn"), check("Hooks", "warn", "restart")];
+    const now = [check("Hooks", "ok")];
+    expect(carryChecks(now, before, new Set(["claude CLI"]))).toEqual([before[0], now[0]]);
   });
 });

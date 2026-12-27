@@ -3,7 +3,7 @@
 // regenerates the scripts and merges hook entries cleanly with any user-added
 // hooks already in the file.
 
-import { mkdir, readFile, unlink } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { updateJsonFile, writeTextAtomic } from "../shared/json-store.js";
@@ -23,6 +23,9 @@ import stopPs1 from "./scripts/stop.ps1";
 import stopSh from "./scripts/stop.sh";
 
 export interface InstallResult {
+  /** Every script that is in place now, written this time or not. */
+  scripts: string[];
+  /** The ones that were missing or different. */
   scriptsWritten: string[];
   settingsUpdated: boolean;
   /** Set when settings.local.json existed but couldn't be parsed, so we refused
@@ -115,14 +118,22 @@ function mergeOurHooks(config: HooksConfig, paths: SynthraPaths): HooksConfig {
 export async function installHooks(paths: SynthraPaths): Promise<InstallResult> {
   await mkdir(paths.claudeHooksDir, { recursive: true });
 
+  const scripts: string[] = [];
   const scriptsWritten: string[] = [];
   const staleExt = chosenScriptExt() === ".ps1" ? ".sh" : ".ps1";
   for (const s of SCRIPTS) {
     const target = join(paths.claudeHooksDir, `${s.baseName}${chosenScriptExt()}`);
-    // Atomic: a half-written hook script is one Claude Code will still try to
-    // execute on the next tool call.
-    await writeTextAtomic(target, chosenScriptBody(s));
-    scriptsWritten.push(target);
+    const body = chosenScriptBody(s);
+    // Only when it differs (v0.55). Writing the same five scripts at every
+    // start took four minutes on one Windows PC, where something holds up new
+    // .ps1 files, and Claude started without Synthra's tools meanwhile.
+    if ((await readFile(target, "utf8").catch(() => null)) !== body) {
+      // Atomic: a half-written hook script is one Claude Code will still try
+      // to execute on the next tool call.
+      await writeTextAtomic(target, body);
+      scriptsWritten.push(target);
+    }
+    scripts.push(target);
 
     // Drop the other platform's copy. We only ever write chosenScriptExt(), so
     // switching platforms on a shared checkout — or upgrading from a version
@@ -131,6 +142,8 @@ export async function installHooks(paths: SynthraPaths): Promise<InstallResult> 
     // hooks to anyone auditing .claude/hooks/.
     await unlink(join(paths.claudeHooksDir, `${s.baseName}${staleExt}`)).catch(() => {});
   }
+
+  await dropLeftovers(paths.claudeHooksDir);
 
   await mkdir(dirname(paths.claudeSettings), { recursive: true });
 
@@ -142,7 +155,11 @@ export async function installHooks(paths: SynthraPaths): Promise<InstallResult> 
   const result = await updateJsonFile<HooksConfig>(
     paths.claudeSettings,
     () => ({}), // first run — safe to create
-    (current) => mergeOurHooks(stripOurHooks(current), paths),
+    (current) => {
+      const before = JSON.stringify(current);
+      const next = mergeOurHooks(stripOurHooks(current), paths);
+      return JSON.stringify(next) === before ? null : next;
+    },
   );
 
   if (result.status === "corrupt") {
@@ -152,12 +169,27 @@ export async function installHooks(paths: SynthraPaths): Promise<InstallResult> 
           ? ` A copy is at ${result.quarantined}; fix the JSON or restore it, then re-run \`syn .\`.`
           : ""),
     );
-    return { scriptsWritten, settingsUpdated: false, settingsUnreadable: result.error };
+    return { scripts, scriptsWritten, settingsUpdated: false, settingsUnreadable: result.error };
   }
 
-  log.debug(`installed ${scriptsWritten.length} hook script(s) into ${paths.claudeHooksDir}`);
+  log.debug(`wrote ${scriptsWritten.length} hook script(s) into ${paths.claudeHooksDir}`);
 
-  return { scriptsWritten, settingsUpdated: true };
+  return { scripts, scriptsWritten, settingsUpdated: result.status === "written" };
+}
+
+/** Temp files of our own scripts that a killed start left behind. A fresh one
+ *  can belong to another `syn` that is writing right now. */
+async function dropLeftovers(dir: string): Promise<void> {
+  const ours = new RegExp(
+    `^(?:${SCRIPTS.map((s) => s.baseName).join("|")})\\.(?:ps1|sh)\\.\\d+\\.\\d+\\.tmp$`,
+  );
+  const old = Date.now() - 60 * 60 * 1000;
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    if (!ours.test(name)) continue;
+    const file = join(dir, name);
+    const s = await stat(file).catch(() => null);
+    if (s?.isFile() && s.mtimeMs < old) await rm(file, { force: true }).catch(() => undefined);
+  }
 }
 
 /** current = every script is the one this Synthra writes; outdated = some are

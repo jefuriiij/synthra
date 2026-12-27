@@ -39,12 +39,16 @@ export async function reserveFreePort(
   start = PORT_RANGE_START,
   end = PORT_RANGE_END,
   preferred?: number,
+  claimed: ReadonlySet<number> = new Set(),
 ): Promise<PortReservation> {
   // The port this project had last time first: a restart then keeps the
-  // address that open Claude chats and .mcp.json already use (v0.48).
-  const order =
-    preferred !== undefined && preferred >= start && preferred <= end ? [preferred] : [];
-  for (let p = start; p <= end; p++) if (p !== preferred) order.push(p);
+  // address that open Claude chats and .mcp.json already use (v0.48). Ports
+  // that other projects use come last (v0.55): with one address each, two
+  // open projects never push each other to a new one.
+  const all: number[] = [];
+  if (preferred !== undefined && preferred >= start && preferred <= end) all.push(preferred);
+  for (let p = start; p <= end; p++) if (p !== preferred) all.push(p);
+  const order = [...all.filter((p) => !claimed.has(p)), ...all.filter((p) => claimed.has(p))];
   for (const port of order) {
     const held = await hold(port);
     if (held) {

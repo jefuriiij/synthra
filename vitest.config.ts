@@ -33,6 +33,7 @@ export default defineConfig({
       SYN_GLOBAL_SKILLS: join(tmpdir(), `synthra-test-user-${process.pid}`, "claude-skills"),
       SYN_SKILL_STATE: join(tmpdir(), `synthra-test-user-${process.pid}`, "skill-state"),
     },
+    setupFiles: ["./tests/setup-home.ts"],
     hookTimeout: 20_000,
     coverage: {
       provider: "v8",

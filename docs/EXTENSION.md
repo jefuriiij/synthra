@@ -72,8 +72,8 @@ The **Backup** card saves what lives on this computer only (skills for every pro
 | Item | Meaning |
 |---|---|
 | `$(database) Synthra 786` | Running and healthy — 786 symbols indexed. Click to open the dashboard. |
-| `$(warning) Synthra 786` on **yellow** | Running, but something needs attention. Click for details and **Repair**. |
-| `$(error) Synthra 786` on **red** | Running, but something is badly wrong — e.g. your hooks are talking to another project's server. Click for details and **Repair**. |
+| `$(warning) Synthra 786` on **yellow** | Running, but something needs attention. Click for details. |
+| `$(error) Synthra 786` on **red** | Running, but something is badly wrong — e.g. your hooks are talking to another project's server. Click for details. |
 | `$(sync~spin) Synthra` | Starting. |
 | `$(circle-slash) Synthra` | Not running. Click to start. |
 | `$(warning) Synthra` | Failed to start — click for the log. |
@@ -86,9 +86,13 @@ Every serious Synthra failure so far has been **silent**. Hooks registered seven
 
 So the extension runs it for you. It asks the running server for its doctor checks once at start, then every 5 minutes (`synthra.healthCheckMinutes`), and again when you come back to the window. The status bar turns yellow or red when a check fails.
 
-**Repair** restarts Synthra. A managed start *is* `syn .` — it reinstalls hooks, refreshes the CLAUDE.md policy block and re-registers MCP — which is the fix for nearly every doctor warning.
+**Automatic repair (extension 0.43, Synthra 0.55+).** The server marks each doctor check it can fix with `fix: "restart"` (the name is from 0.48, when only a restart could): every MCP server (port file) problem, and the MCP registration, Hooks, CLAUDE.md policy and Graph warnings whose advice is to run `syn .`. Not a `settings.local.json` that won't parse, an empty map, or anything about Claude, policies or tools. When a health report has such problems, the extension sends `POST /heal` before it changes the light. The server fixes them where it runs, so there is no restart, no popup, and open Claude chats keep the tools. The Synthra log says what was fixed. `synthra.autoRepair: false` turns it off.
 
-**Automatic repair (extension 0.39, Synthra 0.48+).** The server marks each doctor check a restart fixes with `fix: "restart"`: every MCP server (port file) problem, and the MCP registration, Hooks, CLAUDE.md policy and Graph warnings whose advice is to run `syn .`. Not a `settings.local.json` that won't parse, an empty map, or anything about Claude, policies or tools. When a health report has such problems, the extension restarts Synthra by itself, logs why, and on the next report shows "Synthra repaired itself: <checks>". The same set of problems is repaired once, so one a restart doesn't fix falls through to the usual Repair / Details popup and stays there (extension 0.39 tried again every 30 minutes, all day). The set is forgotten when those problems are gone, so a later return gets its own try. A window that adopted another window's server (see below) never repairs by itself: its restart would adopt the same server again. The server remembers its port in `.synthra-graph/last_port` and tries it first on the next start, so a restart keeps the address open Claude chats use. `synthra.autoRepair: false` turns it off.
+**Repair** does the same on a click. It shows only when a check carries that mark: for a warning about Claude itself, a restart fixes nothing and cuts open chats off.
+
+**When a restart is still used.** With an older Synthra (`/heal` answers 404), or for what `/heal` could not fix, the extension restarts Synthra as extension 0.39 did: once per set of problems, so one a restart doesn't fix falls through to the usual popup and stays there. The set is forgotten when those problems are gone. A window that adopted another window's server (see below) never restarts by itself: it would adopt the same server again. The server remembers its port in `.synthra-graph/last_port` and tries it first, so a restart keeps the address open chats use.
+
+**The `.mcp.json` entry stays when the editor closes (Synthra 0.55+).** Claude Code tries a server it can't reach again by itself, but only a server the file names. Before, a chat that opened while Synthra was starting found no entry and never connected. The URL ends in `?project=<id>`, so the Synthra of another project on that port refuses it. `syn remove` takes the entry out.
 
 A popup appears only for a problem you haven't been told about yet. A warning you can't fix right now won't nag you on every window open; the status bar keeps telling the truth either way.
 
@@ -111,8 +115,8 @@ Turn it off with `synthra.checkForUpdates`, or check any time with **Synthra: Ch
 - **Synthra: Open dashboard**
 - **Synthra: Show log**
 - **Synthra: Run doctor** — opens a terminal running `syn doctor`
-- **Synthra: Show health** — every check, with Repair
-- **Synthra: Repair (re-run syn .)**
+- **Synthra: Show health** — every check, with Repair when it can help
+- **Synthra: Repair**
 - **Synthra: Check for updates**
 - **Synthra: Refresh panels** — rescans skills and agents for the sidebar
 - **Synthra: Open panel** — the large panel, in an editor tab
@@ -130,7 +134,7 @@ Turn it off with `synthra.checkForUpdates`, or check any time with **Synthra: Ch
 | `synthra.healthCheckMinutes` | `5` | How often to re-check health while running. `0` = only at start and on window focus. |
 | `synthra.checkForUpdates` | `true` | Check npm for a newer Synthra once per window. |
 | `synthra.showEditorButton` | `true` | Show the Synthra button in the editor title bar (opens the large panel). |
-| `synthra.autoRepair` | `true` | Restart Synthra by itself for the health problems a restart fixes (see Health light). |
+| `synthra.autoRepair` | `true` | Fix problems in Synthra's own setup by itself (see Health light). |
 
 ### Why `requireExistingProject` defaults to on
 
